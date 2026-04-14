@@ -60,6 +60,9 @@ public class VillagerAI {
     // ── State handlers ────────────────────────────────────────────────────────
 
     private void updateIdle(Villager v, float tpf) {
+        // Clear any leftover swim state from a previous walk
+        if (v.isSwimming()) { v.setSwimming(false); v.setSpeedMult(1.0f); }
+
         // At night, adults go home to sleep
         if (isNightFn.get() && v.getAgeStage() == AgeStage.ADULT && v.getHome() != null) {
             goingHome = true;
@@ -124,6 +127,14 @@ public class VillagerAI {
     }
 
     private void updateWalking(Villager v, float tpf) {
+        // Detect shallow-water crossing — slow villager and flag for swim animation
+        var curTile = world.getTile(v.getTileX(), v.getTileZ());
+        boolean onWater = curTile != null && curTile.isWater();
+        if (onWater != v.isSwimming()) {
+            v.setSwimming(onWater);
+            v.setSpeedMult(onWater ? 0.42f : 1.0f);
+        }
+
         // At night, redirect to home instead of continuing to work destination
         if (isNightFn.get() && v.getAgeStage() == AgeStage.ADULT && v.getHome() != null
                 && !goingHome && constructionSite == null) {

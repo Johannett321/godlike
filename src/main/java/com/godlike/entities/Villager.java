@@ -40,6 +40,10 @@ public class Villager {
     // Carpenter AI flag: true while walking back to workshop with wood
     private boolean returningToWorkshop = false;
 
+    // Swimming state: set by VillagerAI when crossing shallow water
+    private boolean swimming = false;
+    private float speedMult = 1.0f;
+
     private Node sceneNode;
 
     // Pathfinding
@@ -84,6 +88,9 @@ public class Villager {
     public void setAgeStage(AgeStage a)  { ageStage = a; }
     public boolean isReturningToWorkshop()       { return returningToWorkshop; }
     public void setReturningToWorkshop(boolean b){ returningToWorkshop = b; }
+    public boolean isSwimming()                  { return swimming; }
+    public void setSwimming(boolean s)           { swimming = s; }
+    public void setSpeedMult(float m)            { speedMult = m; }
 
     // ── Path & Movement ───────────────────────────────────────────────────────
 
@@ -109,7 +116,7 @@ public class Villager {
         float dx = targetX - posX;
         float dz = targetZ - posZ;
         float dist = (float) Math.sqrt(dx * dx + dz * dz);
-        float step = MOVE_SPEED * tpf;
+        float step = MOVE_SPEED * speedMult * tpf;
 
         if (dist <= step) {
             posX = targetX;

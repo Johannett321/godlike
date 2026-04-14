@@ -23,8 +23,11 @@ public class Tile {
 
     public boolean isWalkable() {
         return type != TileType.DEEP_WATER
-                && type != TileType.SHALLOW_WATER
                 && building == null;
+    }
+
+    public boolean isWater() {
+        return type == TileType.SHALLOW_WATER || type == TileType.DEEP_WATER;
     }
 
     /** True only for full FOREST tiles — CHOPPED_FOREST does not qualify. */

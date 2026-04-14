@@ -35,10 +35,16 @@ public class VillagerRenderer {
     // Distance from node origin to the very bottom of the legs (local space)
     private static final float FOOT_OFFSET = 0.72f;
 
+    private static final float WALK_HZ = 7.0f; // leg-swing angular frequency (rad/s)
+
     private final AssetManager assetManager;
     private final Node sceneNode;
     private final TerrainRenderer terrainRenderer;
     private final WorldMap world;
+
+    /** Called each time a villager's foot hits the ground (sign-change detection). */
+    private Runnable onFootstep;
+    public void setOnFootstep(Runnable cb) { this.onFootstep = cb; }
 
     /** Last job seen per villager — used to detect job changes and refresh colours. */
     private final Map<Villager, Job> lastJobMap = new HashMap<>();
@@ -46,10 +52,14 @@ public class VillagerRenderer {
     private final Map<Villager, float[]> lastPos = new HashMap<>();
     /** Arm geometry references [armL, armR] per villager — for animations. */
     private final Map<Villager, Geometry[]> armMap = new HashMap<>();
+    /** Leg+foot geometry references [legL, legR, footL, footR] per villager. */
+    private final Map<Villager, Geometry[]> legMap = new HashMap<>();
     /** Job-tool accessory geometry per villager (hoe for farmer, axe for carpenter). */
     private final Map<Villager, Geometry> accessoryMap = new HashMap<>();
     /** Running animation clock per villager (shared across animation states). */
     private final Map<Villager, float[]> buildAnimMap = new HashMap<>();
+    /** Walk animation clock [timer, prevSign] per villager — sign change = footfall. */
+    private final Map<Villager, float[]> walkAnimMap = new HashMap<>();
 
     public VillagerRenderer(AssetManager assetManager, Node sceneNode,
                             TerrainRenderer terrainRenderer, WorldMap world) {
@@ -66,10 +76,16 @@ public class VillagerRenderer {
         v.setSceneNode(node);
         sceneNode.attachChild(node);
         lastJobMap.put(v, v.getJob());
-        // Cache arm + accessory references for animation
-        Geometry armL = (Geometry) node.getChild("armL");
-        Geometry armR = (Geometry) node.getChild("armR");
+        // Cache arm, leg, foot + accessory references for animation
+        Geometry armL  = (Geometry) node.getChild("armL");
+        Geometry armR  = (Geometry) node.getChild("armR");
         if (armL != null && armR != null) armMap.put(v, new Geometry[]{armL, armR});
+        Geometry legL  = (Geometry) node.getChild("legL");
+        Geometry legR  = (Geometry) node.getChild("legR");
+        Geometry footL = (Geometry) node.getChild("footL");
+        Geometry footR = (Geometry) node.getChild("footR");
+        if (legL != null && legR != null && footL != null && footR != null)
+            legMap.put(v, new Geometry[]{legL, legR, footL, footR});
         Geometry acc = (Geometry) node.getChild("accessory");
         if (acc != null) accessoryMap.put(v, acc);
     }
@@ -79,8 +95,10 @@ public class VillagerRenderer {
         lastJobMap.remove(v);
         lastPos.remove(v);
         armMap.remove(v);
+        legMap.remove(v);
         accessoryMap.remove(v);
         buildAnimMap.remove(v);
+        walkAnimMap.remove(v);
     }
 
     public void update(Villager v, float tpf) {
@@ -102,6 +120,11 @@ public class VillagerRenderer {
         if (wy < 0) wy = 0;
 
         float scale = v.getAgeStage() == AgeStage.CHILD ? 0.50f : 1f;
+        // When swimming, keep feet at water surface so villager doesn't sink below the plane
+        if (v.isSwimming()) {
+            float swimFloor = WaterRenderer.WATER_LEVEL - FOOT_OFFSET * scale;
+            if (wy < swimFloor) wy = swimFloor;
+        }
         node.setLocalScale(scale);
         node.setLocalTranslation(wx, wy + FOOT_OFFSET * scale, wz);
 
@@ -156,16 +179,86 @@ public class VillagerRenderer {
                 // Hoe accessory follows right arm
                 if (acc != null) acc.setLocalTranslation(0.46f, -0.08f + armRdY, 0.05f + armRdZ);
 
+            } else if (state == VillagerState.WALKING && v.isSwimming()) {
+                // Breaststroke: both arms sweep forward then pull back together
+                float[] wt = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
+                float stroke = (FastMath.sin(wt[0] * 2.2f) + 1f) / 2f; // 0→1 slow cycle
+                float armZ   = -stroke * 0.28f;  // sweep forward (negative Z = forward)
+                float armY   =  stroke * 0.12f;  // lift during extension
+                arms[0].setLocalTranslation(-0.40f, -0.07f + armY, armZ);
+                arms[1].setLocalTranslation( 0.40f, -0.07f + armY, armZ);
+                if (acc != null) {
+                    if (job == Job.CARPENTER) acc.setLocalTranslation(-0.46f, -0.08f + armY, armZ);
+                    if (job == Job.FARMER)    acc.setLocalTranslation( 0.46f, -0.08f + armY, 0.05f + armZ);
+                }
+
+            } else if (state == VillagerState.WALKING) {
+                // Arms counter-swing naturally while walking (opposite to legs)
+                float[] timer = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
+                float swingArm = FastMath.sin(timer[0] * WALK_HZ) * 0.12f;
+                arms[0].setLocalTranslation(-0.40f, -0.07f, -swingArm);
+                arms[1].setLocalTranslation( 0.40f, -0.07f,  swingArm);
+                if (acc != null) {
+                    if (job == Job.CARPENTER) acc.setLocalTranslation(-0.46f, -0.08f, -swingArm);
+                    if (job == Job.FARMER)    acc.setLocalTranslation( 0.46f, -0.08f, 0.05f + swingArm);
+                }
+
             } else {
                 buildAnimMap.remove(v);
-                // Reset to rest
+                walkAnimMap.remove(v);
+                // Reset arms to rest
                 arms[0].setLocalTranslation(-0.40f, -0.07f, 0f);
                 arms[1].setLocalTranslation( 0.40f, -0.07f, 0f);
                 if (acc != null) {
-                    // Restore original accessory position per job
                     if (job == Job.CARPENTER)  acc.setLocalTranslation(-0.46f, -0.08f,  0f);
                     if (job == Job.FARMER)     acc.setLocalTranslation( 0.46f, -0.08f, 0.05f);
                 }
+            }
+        }
+
+        // Leg + foot animation
+        Geometry[] legs = legMap.get(v);
+        if (legs != null) {
+            if (v.getState() == VillagerState.WALKING && v.isSwimming()) {
+                // Flutter kick: legs oscillate up/down (Y) out of phase
+                float[] wt = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
+                wt[0] += tpf;
+                float kick  = FastMath.sin(wt[0] * 4.5f);
+                float lLy   = -0.44f + kick * 0.09f;
+                float lRy   = -0.44f - kick * 0.09f;
+                legs[0].setLocalTranslation(-0.13f, lLy, 0.06f);
+                legs[1].setLocalTranslation( 0.13f, lRy, 0.06f);
+                legs[2].setLocalTranslation(-0.13f, lLy - 0.13f, 0.10f);
+                legs[3].setLocalTranslation( 0.13f, lRy - 0.13f, 0.10f);
+
+            } else if (v.getState() == VillagerState.WALKING) {
+                float[] wt = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
+                wt[0] += tpf;
+
+                float swing = FastMath.sin(wt[0] * WALK_HZ); // –1 to +1
+
+                // Detect sign change → footfall
+                float prevSign = wt[1];
+                float curSign  = Math.signum(swing);
+                if (prevSign != 0 && prevSign != curSign && onFootstep != null) {
+                    onFootstep.run();
+                }
+                wt[1] = curSign;
+
+                float lLz =  swing * 0.16f;
+                float lRz = -swing * 0.16f;
+                float lLy = -0.50f + Math.max(0f, swing) * 0.06f;
+                float lRy = -0.50f + Math.max(0f, -swing) * 0.06f;
+                legs[0].setLocalTranslation(-0.13f, lLy, lLz);
+                legs[1].setLocalTranslation( 0.13f, lRy, lRz);
+                legs[2].setLocalTranslation(-0.13f, lLy - 0.15f, 0.02f + lLz);
+                legs[3].setLocalTranslation( 0.13f, lRy - 0.15f, 0.02f + lRz);
+
+            } else {
+                legs[0].setLocalTranslation(-0.13f, -0.50f, 0f);
+                legs[1].setLocalTranslation( 0.13f, -0.50f, 0f);
+                legs[2].setLocalTranslation(-0.13f, -0.65f, 0.02f);
+                legs[3].setLocalTranslation( 0.13f, -0.65f, 0.02f);
             }
         }
 

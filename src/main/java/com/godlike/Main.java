@@ -19,6 +19,7 @@ import com.godlike.render.NightDarknessFilter;
 import com.godlike.render.TerrainRenderer;
 import com.godlike.render.TreeRenderer;
 import com.godlike.render.VillagerRenderer;
+import com.godlike.render.WaterRenderer;
 import com.jme3.post.FilterPostProcessor;
 import com.jme3.renderer.queue.RenderQueue;
 import com.jme3.shadow.DirectionalLightShadowFilter;
@@ -64,6 +65,7 @@ public class Main extends SimpleApplication {
 
     // ── Render ────────────────────────────────────────────────────────────────
     private TerrainRenderer terrainRenderer;
+    private WaterRenderer waterRenderer;
     private BuildingRenderer buildingRenderer;
     private VillagerRenderer villagerRenderer;
     private TreeRenderer treeRenderer;
@@ -199,6 +201,9 @@ public class Main extends SimpleApplication {
         terrainRenderer = new TerrainRenderer(world, assetManager, rootNode);
         terrainRenderer.build();
 
+        // ── Water plane (animated waves + sparkle) ────────────────────────────
+        waterRenderer = new WaterRenderer(assetManager, rootNode);
+
         // ── Building & Villager renderers ─────────────────────────────────────
         buildingRenderer = new BuildingRenderer(assetManager, rootNode, terrainRenderer, WorldMap.SIZE);
         villagerRenderer = new VillagerRenderer(assetManager, rootNode, terrainRenderer, world);
@@ -271,6 +276,7 @@ public class Main extends SimpleApplication {
         for (VillagerAI ai : aiMap.values()) {
             ai.setOnWoodDeposited(() -> soundManager.onWoodDeposit());
         }
+        villagerRenderer.setOnFootstep(() -> soundManager.onFootstep());
 
         // ── Post-process: shadows + night darkness ────────────────────────────
         setupPostProcessing();
@@ -333,6 +339,7 @@ public class Main extends SimpleApplication {
         updateNightFilter();
         float sunB = skySystem.getSunBrightness();
         terrainRenderer.setSunDirection(sunLight.getDirection(), sunB);
+        waterRenderer.update(tpf, sunLight.getDirection(), sunB);
         // Fade shadows out at night — no sun, no shadows
         if (shadowFilter != null) {
             shadowFilter.setShadowIntensity(Math.max(0f, sunB * 0.75f));
@@ -382,6 +389,7 @@ public class Main extends SimpleApplication {
         if (terrainBrush     != null) terrainBrush.cleanup();
         if (buildingPlacer   != null) buildingPlacer.cleanup();
         if (soundManager     != null) soundManager.shutdown();
+        if (waterRenderer    != null) waterRenderer.destroy();
         super.destroy();
     }
 

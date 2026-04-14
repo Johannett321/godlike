@@ -1,0 +1,25 @@
+MaterialDef Water {
+
+    MaterialParameters {
+        Float SunBrightness : 1.0
+        Vector3 SunDir
+        Float Time : 0.0
+    }
+
+    Technique {
+        VertexShader   GLSL150: Shaders/Water.vert
+        FragmentShader GLSL150: Shaders/Water.frag
+
+        WorldParameters {
+            WorldViewProjectionMatrix
+            WorldMatrix
+            CameraPosition
+        }
+
+        RenderState {
+            Blend Alpha
+            DepthWrite Off
+            FaceCull Off
+        }
+    }
+}

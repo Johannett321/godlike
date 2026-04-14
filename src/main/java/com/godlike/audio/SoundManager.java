@@ -39,6 +39,7 @@ public class SoundManager {
     private final byte[] sfxDemolish;
     private final byte[] sfxFarming;
     private final byte[] sfxWoodDeposit;
+    private final byte[] sfxFootstep;
 
     // Ambient music
     private Thread ambientThread;
@@ -51,6 +52,10 @@ public class SoundManager {
     // Brush sound throttle + variant cycling
     private long lastBrushSoundMs = 0;
     private static final long BRUSH_INTERVAL_MS = 140;
+
+    // Footstep throttle — prevents audio-pool flooding when many villagers walk simultaneously
+    private long lastFootstepMs = 0;
+    private static final long FOOTSTEP_INTERVAL_MS = 160;
     private int lastBrushVariant = -1;
     private final java.util.Random rng = new java.util.Random();
 
@@ -84,6 +89,7 @@ public class SoundManager {
         sfxDemolish       = genDemolish();
         sfxFarming        = genFarming();
         sfxWoodDeposit    = genWoodDeposit();
+        sfxFootstep       = genFootstep();
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -127,6 +133,12 @@ public class SoundManager {
     public void onDemolish()         { playSfx(sfxDemolish,       0.75f); }
     public void onFarming()          { playSfx(sfxFarming,         0.40f); }
     public void onWoodDeposit()      { playSfx(sfxWoodDeposit,     0.60f); }
+    public void onFootstep() {
+        long now = System.currentTimeMillis();
+        if (now - lastFootstepMs < FOOTSTEP_INTERVAL_MS) return;
+        lastFootstepMs = now;
+        playSfx(sfxFootstep, 0.65f);
+    }
 
     /** Start looping soft rain sound. Safe to call repeatedly. */
     public void startRain() {
@@ -454,6 +466,25 @@ public class SoundManager {
             // Subtle grit / noise
             float grit = (float)(rng.nextGaussian() * 0.08);
             return (float) Math.tanh((tone + minor + grit) * env * 0.75f);
+        });
+    }
+
+    /**
+     * Whisper-quiet footfall on earth — villager walking.
+     * Very short (55 ms): soft low thud + faint soil crunch, almost subliminal.
+     */
+    private byte[] genFootstep() {
+        float dur = 0.075f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            // Percussive low thud: uses cosine so it starts at full amplitude (no zero-start delay)
+            float thud   = (float) Math.cos(2 * Math.PI * 65f * i * INV_SR)
+                           * (float) Math.exp(-t * 28f) * 0.75f;
+            // Soil crunch texture: bandpass-ish noise envelope
+            float crunch = (float)(rng.nextGaussian() * 0.30) * (float) Math.exp(-t * 40f);
+            // Subtle high-freq click at impact (t≈0)
+            float click  = (float)(rng.nextGaussian() * 0.15) * (float) Math.exp(-t * 120f);
+            return (thud + crunch + click) * 0.70f;
         });
     }
 
