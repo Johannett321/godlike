@@ -1,0 +1,18 @@
+MaterialDef NightDarkness {
+
+    MaterialParameters {
+        Texture2D Texture
+        Int NumSamples
+        Int NumSamplesDepth
+        Texture2D DepthTexture
+        Float DayFactor : 1.0
+        Float AspectRatio : 1.777
+        Int NumLights : 0
+        FloatArray LightData
+    }
+
+    Technique {
+        VertexShader   GLSL150: Shaders/NightDarkness.vert
+        FragmentShader GLSL150: Shaders/NightDarkness.frag
+    }
+}

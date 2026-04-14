@@ -1,0 +1,18 @@
+MaterialDef TerrainToon {
+
+    MaterialParameters {
+        Float HeightScale : 20.0
+        Float SunBrightness : 1.0
+        Vector3 SunDir
+    }
+
+    Technique {
+        VertexShader   GLSL150: Shaders/TerrainToon.vert
+        FragmentShader GLSL150: Shaders/TerrainToon.frag
+
+        WorldParameters {
+            WorldViewProjectionMatrix
+            NormalMatrix
+        }
+    }
+}

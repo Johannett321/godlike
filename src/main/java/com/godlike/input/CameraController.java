@@ -1,0 +1,197 @@
+package com.godlike.input;
+
+import com.jme3.input.InputManager;
+import com.jme3.input.KeyInput;
+import com.jme3.input.MouseInput;
+import com.jme3.input.controls.*;
+import com.jme3.math.FastMath;
+import com.jme3.math.Vector3f;
+import com.jme3.renderer.Camera;
+
+/**
+ * Orbit camera: always looks at a pivot point above the terrain.
+ *
+ *   WASD           — pan pivot
+ *   Right-drag     — orbit (rotate) around pivot
+ *   Scroll wheel   — zoom in/out
+ */
+public class CameraController implements ActionListener, AnalogListener {
+
+    private static final float PAN_SPEED    = 20f;
+    private static final float ORBIT_SPEED  = 2.5f;
+    private static final float MIN_ZOOM     = 8f;
+    private static final float MAX_ZOOM     = 100f;
+    /** How many units the target distance changes per scroll tick. */
+    private static final float ZOOM_STEP    = 5f;
+    /** Fraction of (target - current) closed per second — controls smoothness. */
+    private static final float ZOOM_SMOOTH  = 8f;
+
+    private final Camera cam;
+    private final InputManager input;
+
+    // Orbit state
+    private Vector3f pivot       = new Vector3f(0, 0, 0);
+    private float    distance    = 50f;
+    private float    zoomTarget  = 50f;      // what distance is lerping toward
+    private float    yaw         = 0f;       // horizontal rotation (radians)
+    private float    pitch       = FastMath.PI / 4f; // vertical angle (~45°)
+
+    /** Fraction of pan velocity shed per second (higher = snappier stop). */
+    private static final float PAN_FRICTION = 10f;
+
+    // Input flags
+    private boolean left, right, forward, back;
+    private boolean rightDragging  = false;
+    private boolean middleDragging = false;
+
+    // Pan velocity (world units/s) — smoothly accelerates and decelerates
+    private final Vector3f panVelocity = new Vector3f();
+
+    public CameraController(Camera cam, InputManager input) {
+        this.cam = cam;
+        this.input = input;
+        registerMappings();
+        applyCamera();
+    }
+
+    // ── Registration ──────────────────────────────────────────────────────────
+
+    private void registerMappings() {
+        input.addMapping("CamLeft",    new KeyTrigger(KeyInput.KEY_A));
+        input.addMapping("CamRight",   new KeyTrigger(KeyInput.KEY_D));
+        input.addMapping("CamForward", new KeyTrigger(KeyInput.KEY_W));
+        input.addMapping("CamBack",    new KeyTrigger(KeyInput.KEY_S));
+        input.addMapping("ZoomIn",     new MouseAxisTrigger(MouseInput.AXIS_WHEEL, false));
+        input.addMapping("ZoomOut",    new MouseAxisTrigger(MouseInput.AXIS_WHEEL, true));
+        input.addMapping("RightDrag",  new MouseButtonTrigger(MouseInput.BUTTON_RIGHT));
+        input.addMapping("MiddleDrag", new MouseButtonTrigger(MouseInput.BUTTON_MIDDLE));
+        input.addMapping("OrbitX",     new MouseAxisTrigger(MouseInput.AXIS_X, false));
+        input.addMapping("OrbitXNeg",  new MouseAxisTrigger(MouseInput.AXIS_X, true));
+        input.addMapping("OrbitY",     new MouseAxisTrigger(MouseInput.AXIS_Y, false));
+        input.addMapping("OrbitYNeg",  new MouseAxisTrigger(MouseInput.AXIS_Y, true));
+
+        input.addListener(this,
+            "CamLeft", "CamRight", "CamForward", "CamBack",
+            "ZoomIn", "ZoomOut",
+            "RightDrag", "MiddleDrag",
+            "OrbitX", "OrbitXNeg", "OrbitY", "OrbitYNeg");
+    }
+
+    public void cleanup() {
+        input.deleteMapping("CamLeft");
+        input.deleteMapping("CamRight");
+        input.deleteMapping("CamForward");
+        input.deleteMapping("CamBack");
+        input.deleteMapping("ZoomIn");
+        input.deleteMapping("ZoomOut");
+        input.deleteMapping("RightDrag");
+        input.deleteMapping("MiddleDrag");
+        input.deleteMapping("OrbitX");
+        input.deleteMapping("OrbitXNeg");
+        input.deleteMapping("OrbitY");
+        input.deleteMapping("OrbitYNeg");
+    }
+
+    // ── ActionListener ────────────────────────────────────────────────────────
+
+    @Override
+    public void onAction(String name, boolean isPressed, float tpf) {
+        switch (name) {
+            case "CamLeft"    -> left    = isPressed;
+            case "CamRight"   -> right   = isPressed;
+            case "CamForward" -> forward = isPressed;
+            case "CamBack"    -> back    = isPressed;
+            case "RightDrag"  -> rightDragging  = isPressed;
+            case "MiddleDrag" -> middleDragging = isPressed;
+        }
+    }
+
+    // ── AnalogListener ────────────────────────────────────────────────────────
+
+    @Override
+    public void onAnalog(String name, float value, float tpf) {
+        switch (name) {
+            case "ZoomIn"  -> zoomTarget = FastMath.clamp(zoomTarget - ZOOM_STEP, MIN_ZOOM, MAX_ZOOM);
+            case "ZoomOut" -> zoomTarget = FastMath.clamp(zoomTarget + ZOOM_STEP, MIN_ZOOM, MAX_ZOOM);
+            case "OrbitX"    -> {
+                if (rightDragging)  yaw -= value * ORBIT_SPEED;
+                if (middleDragging) pivot.subtractLocal(panRight(value * distance * 1.5f));
+            }
+            case "OrbitXNeg" -> {
+                if (rightDragging)  yaw += value * ORBIT_SPEED;
+                if (middleDragging) pivot.addLocal(panRight(value * distance * 1.5f));
+            }
+            case "OrbitY"    -> {
+                if (rightDragging)  pitch = clampPitch(pitch - value * ORBIT_SPEED);
+                if (middleDragging) pivot.subtractLocal(panForward(value * distance * 1.5f));
+            }
+            case "OrbitYNeg" -> {
+                if (rightDragging)  pitch = clampPitch(pitch + value * ORBIT_SPEED);
+                if (middleDragging) pivot.addLocal(panForward(value * distance * 1.5f));
+            }
+        }
+    }
+
+    // ── Update ────────────────────────────────────────────────────────────────
+
+    public void update(float tpf) {
+        // Smooth zoom: lerp distance toward target
+        distance += (zoomTarget - distance) * Math.min(1f, ZOOM_SMOOTH * tpf);
+
+        // Pan speed scales with zoom so movement feels consistent at all zoom levels
+        float speed = PAN_SPEED * (distance / 50f);
+
+        Vector3f forward3 = new Vector3f(FastMath.sin(yaw), 0, FastMath.cos(yaw));
+        Vector3f right3   = new Vector3f(FastMath.cos(yaw), 0, -FastMath.sin(yaw));
+
+        // Accumulate desired velocity from held keys
+        Vector3f desired = new Vector3f();
+        if (forward) desired.subtractLocal(forward3);
+        if (back)    desired.addLocal(forward3);
+        if (left)    desired.subtractLocal(right3);
+        if (right)   desired.addLocal(right3);
+
+        boolean anyKey = forward || back || left || right;
+        if (anyKey) {
+            if (desired.lengthSquared() > 0) desired.normalizeLocal();
+            desired.multLocal(speed);
+            // Lerp velocity toward desired (acceleration)
+            panVelocity.interpolateLocal(desired, Math.min(1f, PAN_FRICTION * tpf));
+        } else {
+            // No keys held — lerp to zero (deceleration / glide)
+            panVelocity.interpolateLocal(Vector3f.ZERO, Math.min(1f, PAN_FRICTION * tpf));
+        }
+
+        pivot.addLocal(panVelocity.mult(tpf));
+
+        applyCamera();
+    }
+
+    // ── Camera positioning ────────────────────────────────────────────────────
+
+    private void applyCamera() {
+        float x = pivot.x + distance * FastMath.sin(yaw) * FastMath.cos(pitch);
+        float y = pivot.y + distance * FastMath.sin(pitch);
+        float z = pivot.z + distance * FastMath.cos(yaw) * FastMath.cos(pitch);
+
+        cam.setLocation(new Vector3f(x, y, z));
+        cam.lookAt(pivot, Vector3f.UNIT_Y);
+    }
+
+    private float clampPitch(float p) {
+        return FastMath.clamp(p, 0.25f, FastMath.HALF_PI - 0.05f);
+    }
+
+    /** World-space right vector for current yaw (no pitch). */
+    private Vector3f panRight(float amount) {
+        return new Vector3f(FastMath.cos(yaw) * amount, 0, -FastMath.sin(yaw) * amount);
+    }
+
+    /** World-space forward vector for current yaw (no pitch). */
+    private Vector3f panForward(float amount) {
+        return new Vector3f(-FastMath.sin(yaw) * amount, 0, -FastMath.cos(yaw) * amount);
+    }
+
+    public Vector3f getPivot() { return pivot; }
+    public boolean isRightDragging() { return rightDragging; }
+}
