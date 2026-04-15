@@ -3,6 +3,7 @@ package com.godlike.systems;
 import com.godlike.buildings.Building;
 import com.godlike.buildings.CarpenterWorkshop;
 import com.godlike.buildings.Farm;
+import com.godlike.buildings.FisherHut;
 import com.godlike.buildings.HunterHut;
 import com.godlike.buildings.Paddock;
 import com.godlike.buildings.StonecutterHut;
@@ -53,7 +54,7 @@ public class JobSystem {
         for (Building b : world.getBuildings()) {
             if (!b.isConstructed()) continue; // can't work in an unfinished building
             if ((b instanceof Farm || b instanceof StonecutterHut || b instanceof CarpenterWorkshop
-                    || b instanceof HunterHut || b instanceof Paddock)
+                    || b instanceof HunterHut || b instanceof Paddock || b instanceof FisherHut)
                     && b.hasRoom()) {
                 return b;
             }
@@ -69,5 +70,6 @@ public class JobSystem {
         else if (b instanceof CarpenterWorkshop) v.setJob(Job.CARPENTER);
         else if (b instanceof HunterHut)         v.setJob(Job.HUNTER);
         else if (b instanceof Paddock)           v.setJob(Job.ANIMAL_FARMER);
+        else if (b instanceof FisherHut)         v.setJob(Job.FISHER);
     }
 }

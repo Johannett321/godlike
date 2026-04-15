@@ -14,5 +14,6 @@ public enum VillagerState {
     BELLY_FLOP,   // animal farmer's catch attempt (flying/landed flat)
     CARRYING,     // animal farmer carrying animal on head to paddock
     MINING,       // stonecutter inside a dungeon, hidden from view
-    EATING        // sitting at a fireplace eating a cooked meal
+    EATING,       // sitting at a fireplace eating a cooked meal
+    FISHING       // standing at the shore, fishing rod out
 }

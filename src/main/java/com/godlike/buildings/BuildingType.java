@@ -8,7 +8,8 @@ public enum BuildingType {
     CARPENTER_WORKSHOP(400, 15,   5,  "Carpenter Workshop", "Worker gathers wood\nfrom nearby forests"),
     HUNTER_HUT(      5000,  12,   8,  "Hunter's Hut",       "Hunter hunts wild\nanimals for food"),
     PADDOCK(        20000,  25,  12,  "Paddock",            "Animal farmer herds\nand breeds animals"),
-    FIREPLACE(        150,   4,   4,  "Fireplace",          "Villagers cook food\nand eat here");
+    FIREPLACE(        150,   4,   4,  "Fireplace",          "Villagers cook food\nand eat here"),
+    FISHER_HUT(       600,  10,   6,  "Fisher's Hut",       "Fisher catches fish\nfrom the shore (+2 food)");
 
     public final int    scoreCost;
     public final int    woodCost;

@@ -18,6 +18,7 @@ import com.godlike.render.AnimalRenderer;
 import com.godlike.render.BuildingRenderer;
 import com.godlike.render.DungeonRenderer;
 import com.godlike.render.NightDarknessFilter;
+import com.godlike.render.SeaLifeRenderer;
 import com.godlike.render.TerrainRenderer;
 import com.godlike.render.TreeRenderer;
 import com.godlike.render.VillagerRenderer;
@@ -75,6 +76,7 @@ public class Main extends SimpleApplication {
     private TreeRenderer treeRenderer;
     private AnimalRenderer animalRenderer;
     private DungeonRenderer dungeonRenderer;
+    private SeaLifeRenderer seaLifeRenderer;
 
     // ── Input ─────────────────────────────────────────────────────────────────
     private CameraController cameraController;
@@ -224,6 +226,10 @@ public class Main extends SimpleApplication {
         // ── Trees ─────────────────────────────────────────────────────────────
         treeRenderer = new TreeRenderer(assetManager, rootNode, terrainRenderer, world);
         treeRenderer.buildTrees();
+
+        // ── Sea life (kelp, coral, fish) ──────────────────────────────────────
+        seaLifeRenderer = new SeaLifeRenderer(assetManager, rootNode, terrainRenderer, world);
+        seaLifeRenderer.build();
 
         // ── Dungeon entrances ─────────────────────────────────────────────────
         dungeonRenderer = new DungeonRenderer(assetManager, rootNode, terrainRenderer, world);
@@ -443,6 +449,7 @@ public class Main extends SimpleApplication {
         }
 
         treeRenderer.update(tpf);
+        if (seaLifeRenderer != null) seaLifeRenderer.update(tpf);
         animalSystem.update(tpf);
         // Update animal scene nodes
         for (Animal a : world.getAnimals()) {
@@ -785,6 +792,7 @@ public class Main extends SimpleApplication {
             case BUILD_HUNTER_HUT  -> com.godlike.buildings.BuildingType.HUNTER_HUT;
             case BUILD_PADDOCK     -> com.godlike.buildings.BuildingType.PADDOCK;
             case BUILD_FIREPLACE   -> com.godlike.buildings.BuildingType.FIREPLACE;
+            case BUILD_FISHER_HUT  -> com.godlike.buildings.BuildingType.FISHER_HUT;
             default -> null;
         };
         boolean valid = tile != null && tile.isBuildable()
@@ -1121,6 +1129,7 @@ public class Main extends SimpleApplication {
             }
         }
         terrainRenderer.rebuildHeights();
+        if (seaLifeRenderer != null) seaLifeRenderer.rebuild();
 
         // 4. Restore resources & score
         resourceSystem.restore(d.wood, d.stone, d.food);
@@ -1159,6 +1168,7 @@ public class Main extends SimpleApplication {
                     }
                     yield fp;
                 }
+                case FISHER_HUT          -> new com.godlike.buildings.FisherHut(d.buildingTileX[i], d.buildingTileZ[i]);
             };
             // Restore construction state before attaching (so renderer shows right visual)
             if (d.buildingConstructed != null) {
@@ -1240,6 +1250,7 @@ public class Main extends SimpleApplication {
                 case BUILD_HUNTER_HUT  -> com.godlike.buildings.BuildingType.HUNTER_HUT;
                 case BUILD_PADDOCK     -> com.godlike.buildings.BuildingType.PADDOCK;
                 case BUILD_FIREPLACE   -> com.godlike.buildings.BuildingType.FIREPLACE;
+                case BUILD_FISHER_HUT  -> com.godlike.buildings.BuildingType.FISHER_HUT;
                 default -> null;
             };
             if (ghostType != null) buildingRenderer.showGhost(ghostType);
@@ -1257,6 +1268,7 @@ public class Main extends SimpleApplication {
                 case BUILD_HUNTER_HUT  -> "Place: Hunter's Hut (5000\u2605)  —  click to place  |  ESC to cancel";
                 case BUILD_PADDOCK     -> "Place: Paddock (20000\u2605)  —  click to place  |  ESC to cancel";
                 case BUILD_FIREPLACE   -> "Place: Fireplace (150\u2605)  —  click to place  |  ESC to cancel";
+                case BUILD_FISHER_HUT  -> "Place: Fisher's Hut (600\u2605)  —  click to place  |  ESC to cancel";
                 case DEMOLISH          -> "Demolish  —  click a building to remove it  |  ESC to cancel  [X]";
                 case NONE              -> "";
             };
