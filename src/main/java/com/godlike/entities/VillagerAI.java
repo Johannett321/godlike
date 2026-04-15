@@ -436,14 +436,21 @@ public class VillagerAI {
         }
 
         // Arrived near home at night → sleep
-        // Use <=1 tile because house tiles are non-walkable
+        // Use <=3 tile radius because findNearestWalkable searches up to radius 3,
+        // so the path endpoint may be up to 3 tiles away from the house tile center.
         boolean nearHome = v.getHome() != null
-                && Math.abs(v.getTileX() - v.getHome().getTileX()) <= 1
-                && Math.abs(v.getTileZ() - v.getHome().getTileZ()) <= 1;
+                && Math.abs(v.getTileX() - v.getHome().getTileX()) <= 3
+                && Math.abs(v.getTileZ() - v.getHome().getTileZ()) <= 3;
         if (goingHome && isNightFn.get() && nearHome) {
             goingHome = false;
             v.setState(VillagerState.SLEEPING);
             workTimer = 0f;
+            return;
+        }
+        // If still going home at night but arrived at wrong tile, re-path rather
+        // than clearing goingHome and falling through to IDLE.
+        if (goingHome && isNightFn.get() && v.getHome() != null) {
+            walkTo(v, v.getHome().getTileX(), v.getHome().getTileZ());
             return;
         }
         goingHome = false;
