@@ -942,6 +942,7 @@ public class Main extends SimpleApplication {
         d.houseChildSpawned             = new boolean[nb];
         d.buildingConstructed           = new boolean[nb];
         d.buildingConstructionProgress  = new float[nb];
+        d.buildingStoredAmount          = new int[nb];
         for (int i = 0; i < nb; i++) {
             Building b = buildings.get(i);
             d.buildingTypeOrdinals[i]         = b.getType().ordinal();
@@ -952,6 +953,10 @@ public class Main extends SimpleApplication {
             if (b instanceof House h) {
                 d.houseReproductionTimer[i] = h.getReproductionTimer();
                 d.houseChildSpawned[i]      = h.isChildSpawned();
+            } else if (b instanceof com.godlike.buildings.CarpenterWorkshop cw) {
+                d.buildingStoredAmount[i] = cw.getWoodStored();
+            } else if (b instanceof com.godlike.buildings.StonecutterHut sh) {
+                d.buildingStoredAmount[i] = sh.getStoneStored();
             }
         }
 
@@ -1023,8 +1028,16 @@ public class Main extends SimpleApplication {
                     yield h;
                 }
                 case FARM                -> new Farm(d.buildingTileX[i], d.buildingTileZ[i]);
-                case STONECUTTER_HUT     -> new StonecutterHut(d.buildingTileX[i], d.buildingTileZ[i]);
-                case CARPENTER_WORKSHOP  -> new CarpenterWorkshop(d.buildingTileX[i], d.buildingTileZ[i]);
+                case STONECUTTER_HUT     -> {
+                    StonecutterHut sh = new StonecutterHut(d.buildingTileX[i], d.buildingTileZ[i]);
+                    if (d.buildingStoredAmount != null) sh.setStoneStored(d.buildingStoredAmount[i]);
+                    yield sh;
+                }
+                case CARPENTER_WORKSHOP  -> {
+                    CarpenterWorkshop cw = new CarpenterWorkshop(d.buildingTileX[i], d.buildingTileZ[i]);
+                    if (d.buildingStoredAmount != null) cw.setWoodStored(d.buildingStoredAmount[i]);
+                    yield cw;
+                }
                 case HUNTER_HUT          -> new com.godlike.buildings.HunterHut(d.buildingTileX[i], d.buildingTileZ[i]);
                 case PADDOCK             -> new com.godlike.buildings.Paddock(d.buildingTileX[i], d.buildingTileZ[i]);
             };

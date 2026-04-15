@@ -1,10 +1,12 @@
 package com.godlike.entities;
 
 import com.godlike.buildings.Building;
+import com.godlike.buildings.CarpenterWorkshop;
 import com.godlike.buildings.Farm;
 import com.godlike.buildings.House;
 import com.godlike.buildings.HunterHut;
 import com.godlike.buildings.Paddock;
+import com.godlike.buildings.StonecutterHut;
 import com.godlike.entities.Animal;
 import com.godlike.entities.AnimalState;
 import com.godlike.render.TreeRenderer;
@@ -38,6 +40,9 @@ public class VillagerAI {
     private int postWorkWanders = 0; // forced random wanders before returning to workplace
     private com.godlike.buildings.Building constructionSite = null;
     private Runnable onWoodDeposited;
+
+    // ── Carpenter gather target ────────────────────────────────────────────────
+    private int gatherTargetX = 0, gatherTargetZ = 0; // the forest tile being chopped
 
     // ── Hunter AI state ────────────────────────────────────────────────────────
     private static final float AIM_DURATION        = 2.0f;
@@ -162,10 +167,13 @@ public class VillagerAI {
                 walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
                 return;
             }
-            int[] dungeon = findNearestDungeon(v.getTileX(), v.getTileZ());
-            if (dungeon != null) {
-                walkTo(v, dungeon[0], dungeon[1]);
-                return;
+            boolean hutFull = v.getWorkplace() instanceof StonecutterHut sh && sh.isFull();
+            if (!hutFull) {
+                int[] dungeon = findNearestDungeon(v.getTileX(), v.getTileZ());
+                if (dungeon != null) {
+                    walkTo(v, dungeon[0], dungeon[1]);
+                    return;
+                }
             }
         }
 
@@ -175,30 +183,52 @@ public class VillagerAI {
         v.setIdleTimer(0f);
         nextWanderTime = WANDER_INTERVAL_MIN + rng.nextFloat() * (WANDER_INTERVAL_MAX - WANDER_INTERVAL_MIN);
 
-        // After finishing work, wander freely for a few ticks before returning
+        // Construction is highest priority — preempts job work and post-work wandering
+        if (v.getAgeStage() == AgeStage.ADULT) {
+            com.godlike.buildings.Building site = findConstructionSite(v);
+            if (site != null) {
+                site.setBuilder(v);
+                constructionSite = site;
+                walkTo(v, site.getTileX(), site.getTileZ());
+                return;
+            }
+        }
+
+        // After finishing work, wander freely for a few ticks before returning.
+        // Skip if farmer has a ready crop — harvest is time-sensitive.
         if (postWorkWanders > 0) {
-            postWorkWanders--;
-            int tx = v.getTileX() + rng.nextInt(11) - 5;
-            int tz = v.getTileZ() + rng.nextInt(11) - 5;
-            walkTo(v, tx, tz);
-            return;
+            boolean urgentHarvest = v.getJob() == Job.FARMER
+                    && v.getWorkplace() instanceof Farm f
+                    && f.getCropState() == Farm.CropState.READY;
+            if (!urgentHarvest) {
+                postWorkWanders--;
+                int tx = v.getTileX() + rng.nextInt(11) - 5;
+                int tz = v.getTileZ() + rng.nextInt(11) - 5;
+                walkTo(v, tx, tz);
+                return;
+            }
+            postWorkWanders = 0;
         }
 
         // Adults with a workplace go to work
         if (v.getAgeStage() == AgeStage.ADULT && v.getWorkplace() != null) {
             if (v.getJob() == Job.CARPENTER) {
-                // Don't chop wood if storage is already full
-                if (resources.getWood() >= 30) {
-                    // Just wander; check again next idle tick
-                } else {
+                // Don't chop wood if this workshop is already full
+                boolean workshopFull = v.getWorkplace() instanceof CarpenterWorkshop cw && cw.isFull();
+                if (!workshopFull) {
                     int[] forest = findNearestForest(v.getTileX(), v.getTileZ());
                     if (forest != null) {
                         v.setReturningToWorkshop(false);
-                        walkTo(v, forest[0], forest[1]);
+                        gatherTargetX = forest[0];
+                        gatherTargetZ = forest[1];
+                        // Walk to a non-forest tile adjacent to the tree so the carpenter
+                        // stands beside it (and can face toward it), matching building behaviour.
+                        int[] adj = findAdjacentToForest(forest[0], forest[1]);
+                        walkTo(v, adj != null ? adj[0] : forest[0], adj != null ? adj[1] : forest[1]);
                         return;
                     }
                 }
-                // No forest in range or storage full — fall through to wander
+                // Workshop full or no forest in range — fall through to wander
             } else if (v.getJob() == Job.FARMER) {
                 // Go to farm when there is work to do: EMPTY (plant) or READY (harvest).
                 // Only stay away while crop is actively GROWING and food is sufficient.
@@ -213,17 +243,6 @@ public class VillagerAI {
                 }
             } else if (v.getJob() != Job.STONECUTTER) {
                 walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
-                return;
-            }
-        }
-
-        // Any adult can volunteer to construct an unbuilt building
-        if (v.getAgeStage() == AgeStage.ADULT) {
-            com.godlike.buildings.Building site = findConstructionSite(v);
-            if (site != null) {
-                site.setBuilder(v);
-                constructionSite = site;
-                walkTo(v, site.getTileX(), site.getTileZ());
                 return;
             }
         }
@@ -288,9 +307,11 @@ public class VillagerAI {
         // Carpenter-specific arrival logic
         if (v.getJob() == Job.CARPENTER) {
             if (v.isReturningToWorkshop()) {
-                // Depositing wood at workshop
-                resources.addWood(1);
-                if (onWoodDeposited != null) onWoodDeposited.run();
+                // Depositing wood at workshop — only accepted if the building has room
+                if (v.getWorkplace() instanceof CarpenterWorkshop cw && cw.addWood()) {
+                    resources.addWood(1);
+                    if (onWoodDeposited != null) onWoodDeposited.run();
+                }
                 v.setReturningToWorkshop(false);
                 v.setState(VillagerState.IDLE);
             } else {
@@ -304,9 +325,17 @@ public class VillagerAI {
         // Stonecutter-specific arrival logic
         if (v.getJob() == Job.STONECUTTER) {
             if (miningReturningToHut) {
-                // Depositing stone at hut
-                resources.addStone(MINE_STONE_YIELD);
-                if (onStoneDeposited != null) onStoneDeposited.run();
+                // Depositing stone at hut — capped by the hut's remaining capacity
+                if (v.getWorkplace() instanceof StonecutterHut sh) {
+                    int accepted = sh.addStone(MINE_STONE_YIELD);
+                    if (accepted > 0) {
+                        resources.addStone(accepted);
+                        if (onStoneDeposited != null) onStoneDeposited.run();
+                    }
+                } else {
+                    resources.addStone(MINE_STONE_YIELD);
+                    if (onStoneDeposited != null) onStoneDeposited.run();
+                }
                 miningReturningToHut = false;
                 v.setState(VillagerState.IDLE);
             } else {
@@ -392,16 +421,24 @@ public class VillagerAI {
         // Interrupt chopping at night — go home
         if (isNightFn.get() && v.getAgeStage() == AgeStage.ADULT && v.getHome() != null) {
             workTimer = 0f;
+            v.clearFacingAngle();
             goingHome = true;
             walkTo(v, v.getHome().getTileX(), v.getHome().getTileZ());
             return;
         }
+        // Always face the tree being chopped
+        float fdx = gatherTargetX - v.getPosX();
+        float fdz = gatherTargetZ - v.getPosZ();
+        if (fdx * fdx + fdz * fdz > 0.01f) {
+            v.setFacingAngle(com.jme3.math.FastMath.atan2(fdx, fdz));
+        }
         workTimer += tpf;
         if (workTimer >= GATHER_DURATION) {
             workTimer = 0f;
+            v.clearFacingAngle();
             // Chopping done — fell the tree now (after the gathering period)
             if (treeRenderer != null) {
-                treeRenderer.chopTree(v.getTileX(), v.getTileZ());
+                treeRenderer.chopTree(gatherTargetX, gatherTargetZ);
             }
             // Head back to workshop to deposit wood
             Building wp = v.getWorkplace();
@@ -788,6 +825,25 @@ public class VillagerAI {
             }
         }
         return best;
+    }
+
+    /**
+     * Returns a walkable, non-forest tile adjacent to (fx, fz) for the carpenter
+     * to stand on while chopping, so they face the tree rather than standing on it.
+     * Returns null if all four neighbours are blocked or forest.
+     */
+    private int[] findAdjacentToForest(int fx, int fz) {
+        int size = world.getSize();
+        int[][] dirs = {{1,0},{-1,0},{0,1},{0,-1}};
+        for (int[] d : dirs) {
+            int nx = fx + d[0], nz = fz + d[1];
+            if (nx < 0 || nx >= size || nz < 0 || nz >= size) continue;
+            var tile = world.getTile(nx, nz);
+            if (tile != null && tile.isWalkable() && !tile.isForest()) {
+                return new int[]{nx, nz};
+            }
+        }
+        return null; // all neighbours blocked — caller falls back to forest tile itself
     }
 
     /** Finds the nearest FOREST tile within 50 tiles (Manhattan distance). */

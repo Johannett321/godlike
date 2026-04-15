@@ -128,6 +128,8 @@ public class BuildingPlacer implements ActionListener {
 
         score.deductScore(selectedType.scoreCost);
         resources.spend(selectedType.woodCost, selectedType.stoneCost, 0);
+        world.drainWoodFromWorkshops(selectedType.woodCost);
+        world.drainStoneFromHuts(selectedType.stoneCost);
 
         Building b = switch (selectedType) {
             case HOUSE                -> new House(tileX, tileZ);

@@ -32,6 +32,8 @@ public class SaveData implements Serializable {
     /** Construction state — false = still being built. */
     public boolean[] buildingConstructed;
     public float[]   buildingConstructionProgress;
+    /** Per-building stored resource: wood for CARPENTER_WORKSHOP, stone for STONECUTTER_HUT, 0 otherwise. */
+    public int[]     buildingStoredAmount;
 
     // ── Villagers (parallel arrays, same index = same villager) ───────────────
     public String[]  villagerNames;

@@ -1,6 +1,8 @@
 package com.godlike.world;
 
 import com.godlike.buildings.Building;
+import com.godlike.buildings.CarpenterWorkshop;
+import com.godlike.buildings.StonecutterHut;
 import com.godlike.entities.Animal;
 import com.godlike.entities.Villager;
 
@@ -212,6 +214,32 @@ public class WorldMap {
         heightMap[x][z] = h;
         tiles[x][z].height = h;
         tiles[x][z].type = type;
+    }
+
+    /**
+     * Drains up to {@code amount} wood from carpenter workshops (oldest-first).
+     * Called when the player spends wood so per-building storage stays in sync.
+     */
+    public void drainWoodFromWorkshops(int amount) {
+        for (Building b : buildings) {
+            if (amount <= 0) break;
+            if (b instanceof CarpenterWorkshop cw) {
+                amount -= cw.takeWood(amount);
+            }
+        }
+    }
+
+    /**
+     * Drains up to {@code amount} stone from stonecutter huts (oldest-first).
+     * Called when the player spends stone so per-building storage stays in sync.
+     */
+    public void drainStoneFromHuts(int amount) {
+        for (Building b : buildings) {
+            if (amount <= 0) break;
+            if (b instanceof StonecutterHut sh) {
+                amount -= sh.takeStone(amount);
+            }
+        }
     }
 
     /** Removes all buildings and clears their tile occupation flags. */
