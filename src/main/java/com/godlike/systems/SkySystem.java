@@ -14,6 +14,8 @@ import com.jme3.scene.Node;
 import com.jme3.scene.shape.Box;
 import com.jme3.scene.shape.Sphere;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 
 /**
@@ -87,6 +89,16 @@ public class SkySystem {
     private final float[] rainY = new float[RAIN_COUNT];
     private final float[] rainZ = new float[RAIN_COUNT];
 
+    // ── Stars ─────────────────────────────────────────────────────────────────
+    private static final int   STAR_COUNT  = 150;
+    private static final float STAR_RADIUS = 260f;
+
+    private final Node          starField    = new Node("starField");
+    private final List<Material> starMats    = new ArrayList<>(STAR_COUNT);
+    private final float[]        starPhase   = new float[STAR_COUNT];  // per-star twinkle phase
+    private final float[]        starSpeed   = new float[STAR_COUNT];  // twinkle speed (rad/s)
+    private float                starTime    = 0f;
+
     public SkySystem(AssetManager assetManager, Node rootNode, ViewPort viewPort,
                      AmbientLight ambientLight, DirectionalLight sunLight) {
         this.assetManager = assetManager;
@@ -99,6 +111,7 @@ public class SkySystem {
         buildMoon();
         buildClouds();
         buildRain();
+        buildStars();
 
         // Apply starting weather (FEW_CLOUDS) so clouds are visible from frame 1
         applyWeatherToCloudTargets();
@@ -122,6 +135,7 @@ public class SkySystem {
         updateThunder(tpf);
         updateClouds(tpf);
         updateRain(tpf);
+        updateStars(tpf);
     }
 
     // ── Sun & Moon ────────────────────────────────────────────────────────────
@@ -434,6 +448,84 @@ public class SkySystem {
         rainNode.setCullHint(com.jme3.scene.Spatial.CullHint.Always);
         rainNode.setShadowMode(com.jme3.renderer.queue.RenderQueue.ShadowMode.Off);
         rootNode.attachChild(rainNode);
+    }
+
+    // ── Stars ─────────────────────────────────────────────────────────────────
+
+    private void buildStars() {
+        Random sr = new Random(99887766L); // fixed seed — same layout every session
+
+        for (int i = 0; i < STAR_COUNT; i++) {
+            // Random point on a sphere using spherical coordinates
+            float theta = (float) (sr.nextFloat() * Math.PI * 2.0);   // azimuth  0..2π
+            // Bias toward the upper hemisphere so stars stay above horizon
+            float phi   = (float) (Math.acos(sr.nextFloat()));         // polar    0..π/2 (upper hemi)
+
+            float x = STAR_RADIUS * FastMath.sin(phi) * FastMath.cos(theta);
+            float y = STAR_RADIUS * FastMath.cos(phi);                 // always ≥ 0
+            float z = STAR_RADIUS * FastMath.sin(phi) * FastMath.sin(theta);
+
+            float halfExt = 0.25f + sr.nextFloat() * 0.25f; // 0.25–0.50
+            Geometry star = new Geometry("star_" + i, new Box(halfExt, halfExt, halfExt));
+
+            Material mat = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
+            mat.setColor("Color", new ColorRGBA(0.95f, 0.95f, 1.0f, 0f)); // start invisible
+            mat.getAdditionalRenderState().setBlendMode(RenderState.BlendMode.Alpha);
+            star.setMaterial(mat);
+            star.setQueueBucket(com.jme3.renderer.queue.RenderQueue.Bucket.Transparent);
+            star.setShadowMode(com.jme3.renderer.queue.RenderQueue.ShadowMode.Off);
+            star.setLocalTranslation(x, y, z);
+
+            starMats.add(mat);
+            starPhase[i] = sr.nextFloat() * FastMath.TWO_PI;           // random start phase
+            starSpeed[i] = 1.5f + sr.nextFloat() * 1.5f;               // 1.5–3.0 rad/s → 2–4 s period
+            starField.attachChild(star);
+        }
+
+        starField.setShadowMode(com.jme3.renderer.queue.RenderQueue.ShadowMode.Off);
+        rootNode.attachChild(starField);
+    }
+
+    /**
+     * Computes the target star alpha from dayTime, then applies per-star twinkle.
+     *
+     * Fade schedule:
+     *   dayTime 0.80 → 0.85  fade IN  (dusk → early night)
+     *   dayTime 0.85 → 0.15  fully visible
+     *   dayTime 0.15 → 0.20  fade OUT (late night → dawn)
+     */
+    private void updateStars(float tpf) {
+        starTime += tpf;
+
+        float n = dayTime;
+        float baseAlpha;
+        if (n >= 0.85f || n < 0.15f) {
+            // Fully visible in the middle of the night
+            baseAlpha = 1.0f;
+        } else if (n >= 0.80f) {
+            // Fade in from dusk: 0.80 → 0.85
+            baseAlpha = (n - 0.80f) / 0.05f;
+        } else if (n < 0.20f && n >= 0.15f) {
+            // Fade out toward dawn: 0.15 → 0.20
+            baseAlpha = 1.0f - (n - 0.15f) / 0.05f;
+        } else {
+            // Daytime — invisible
+            baseAlpha = 0f;
+        }
+
+        if (baseAlpha <= 0f) {
+            // Hide the whole node cheaply when daytime
+            starField.setCullHint(com.jme3.scene.Spatial.CullHint.Always);
+            return;
+        }
+        starField.setCullHint(com.jme3.scene.Spatial.CullHint.Dynamic);
+
+        for (int i = 0; i < STAR_COUNT; i++) {
+            // Subtle twinkle: ±12% amplitude sine wave
+            float twinkle = 1.0f + 0.12f * FastMath.sin(starTime * starSpeed[i] + starPhase[i]);
+            float alpha = FastMath.clamp(baseAlpha * twinkle, 0f, 1f);
+            starMats.get(i).setColor("Color", new ColorRGBA(0.95f, 0.95f, 1.0f, alpha));
+        }
     }
 
     // ── Colour constants ──────────────────────────────────────────────────────
