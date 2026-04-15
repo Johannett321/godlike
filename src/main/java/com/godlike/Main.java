@@ -310,6 +310,9 @@ public class Main extends SimpleApplication {
             tool -> setTool(tool),
             () -> setTool(ToolMode.NONE));
         hud.setBuildMenu(buildMenu);
+        cameraController.setScrollInterceptor(
+            () -> buildMenu.isOpen(),
+            delta -> buildMenu.onScroll(delta));
 
         // ── Sky system (day/night, clouds, rain) ─────────────────────────────
         skySystem = new SkySystem(assetManager, rootNode, viewPort, ambientLight, sunLight);

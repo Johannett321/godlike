@@ -48,6 +48,20 @@ public class CameraController implements ActionListener, AnalogListener {
         this.cursorTerrainHitFn = fn;
     }
 
+    /**
+     * When {@code interceptor} returns true, scroll-wheel events are forwarded to
+     * {@code onScroll} (positive = scroll down / reveal later items, negative = scroll up)
+     * instead of zooming the camera.
+     */
+    public void setScrollInterceptor(java.util.function.Supplier<Boolean> interceptor,
+                                     java.util.function.Consumer<Float> onScroll) {
+        this.scrollInterceptor = interceptor;
+        this.onScroll = onScroll;
+    }
+
+    private java.util.function.Supplier<Boolean> scrollInterceptor = () -> false;
+    private java.util.function.Consumer<Float>   onScroll          = delta -> {};
+
     // Orbit state
     private Vector3f pivot       = new Vector3f(0, 0, 0);
     private float    distance    = 50f;
@@ -133,8 +147,10 @@ public class CameraController implements ActionListener, AnalogListener {
     @Override
     public void onAnalog(String name, float value, float tpf) {
         switch (name) {
-            case "ZoomIn"  -> zoomTarget = FastMath.clamp(zoomTarget - ZOOM_STEP, MIN_ZOOM, MAX_ZOOM);
-            case "ZoomOut" -> zoomTarget = FastMath.clamp(zoomTarget + ZOOM_STEP, MIN_ZOOM, MAX_ZOOM);
+            case "ZoomIn"  -> { if (scrollInterceptor.get()) onScroll.accept(-1f);
+                               else zoomTarget = FastMath.clamp(zoomTarget - ZOOM_STEP, MIN_ZOOM, MAX_ZOOM); }
+            case "ZoomOut" -> { if (scrollInterceptor.get()) onScroll.accept( 1f);
+                               else zoomTarget = FastMath.clamp(zoomTarget + ZOOM_STEP, MIN_ZOOM, MAX_ZOOM); }
             case "OrbitX"    -> {
                 if (rightDragging)  yaw -= value * ORBIT_SPEED;
                 if (middleDragging) pivot.subtractLocal(panRight(value * distance * 1.5f));

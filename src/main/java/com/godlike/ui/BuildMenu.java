@@ -24,6 +24,7 @@ import java.util.function.Consumer;
  * Floating build menu opened by the Build button.
  * Shows all available buildings with their score cost and a short description.
  * Clicking a card selects that building type and closes the menu.
+ * Mouse wheel scrolls when too many buildings to fit on screen.
  */
 public class BuildMenu {
 
@@ -33,6 +34,9 @@ public class BuildMenu {
     private static final float CARD_GAP  = 6f;
     private static final float HEADER_H  = 42f;
     private static final float PADDING   = 12f;
+
+    /** Pixels scrolled per scroll-wheel notch. */
+    private static final float SCROLL_STEP = CARD_H + CARD_GAP;
 
     private static final BuildingType[] TYPES = BuildingType.values();
 
@@ -59,12 +63,23 @@ public class BuildMenu {
     private Node panel;
     private boolean open = false;
 
-    // Screen-space bounds of each card [x, y, w, h] in JME screen coords (y=0 at bottom)
-    private final float[][] cardBounds = new float[TYPES.length][4];
-
-    // Card background materials (for hover/active highlighting)
-    private final Material[] cardMats = new Material[TYPES.length];
+    // Per-card nodes — each card's geometries are children of cardNodes[i]
+    // so we can cull them and translate them together.
+    private final Node[]     cardNodes    = new Node[TYPES.length];
+    private final Material[] cardMats     = new Material[TYPES.length];
     private final Material[] cardBorderMats = new Material[TYPES.length];
+
+    // Scroll state
+    private float scrollOffset = 0f;   // pixels scrolled (0 = top)
+    private float maxScroll    = 0f;   // maximum scrollOffset value
+    private float panelVisibleH;       // actual rendered panel height
+    private float cardsViewH;          // visible height of cards area (below header)
+
+    // Base card Y positions (screen-space, scroll=0). cardNodes[i] is shifted by scrollOffset.
+    private final float[] baseCardY = new float[TYPES.length];
+
+    // Scroll indicator text
+    private BitmapText scrollHintText;
 
     public BuildMenu(AssetManager assetManager, Node guiNode, Camera cam,
                      ScoreSystem score, ResourceSystem resources,
@@ -85,8 +100,10 @@ public class BuildMenu {
 
     public void open() {
         open = true;
+        scrollOffset = 0f;
+        updateCardsTranslation();
+        updateCardVisibility();
         panel.setCullHint(Spatial.CullHint.Dynamic);
-        rebuildCards(); // refresh affordability colours
     }
 
     public void close() {
@@ -99,27 +116,42 @@ public class BuildMenu {
     }
 
     /**
+     * Called from CameraController when the menu is open and the scroll wheel turns.
+     * delta > 0 = scroll down (reveal later cards); delta < 0 = scroll up.
+     */
+    public void onScroll(float delta) {
+        scrollOffset = Math.max(0f, Math.min(maxScroll, scrollOffset + delta * SCROLL_STEP));
+        updateCardsTranslation();
+        updateCardVisibility();
+        updateScrollHint();
+    }
+
+    /**
      * Call on left-click while menu is open.
      * Returns true if the click was consumed (hit a card or the panel background).
      */
     public boolean onClick(Vector2f cursor) {
         if (!open) return false;
 
-        // Check each building card
+        float py = panelY();
+
+        // Check each visible card (account for scroll)
         for (int i = 0; i < TYPES.length; i++) {
-            float[] b = cardBounds[i];
-            if (cursor.x >= b[0] && cursor.x <= b[0] + b[2]
-                    && cursor.y >= b[1] && cursor.y <= b[1] + b[3]) {
+            if (cardNodes[i].getCullHint() == Spatial.CullHint.Always) continue;
+            float cx = panelX() + PADDING * 0.5f;
+            float cw = PANEL_W - PADDING;
+            float cy = baseCardY[i] + scrollOffset;
+            if (cursor.x >= cx && cursor.x <= cx + cw
+                    && cursor.y >= cy && cursor.y <= cy + CARD_H) {
                 selectBuilding(TYPES[i]);
                 return true;
             }
         }
 
-        // Click anywhere on panel still consumes event (don't fall through to terrain)
-        float px = panelX(), py = panelY();
-        float ph = HEADER_H + TYPES.length * (CARD_H + CARD_GAP) + PADDING;
+        // Click anywhere on panel still consumes event
+        float px = panelX();
         if (cursor.x >= px && cursor.x <= px + PANEL_W
-                && cursor.y >= py && cursor.y <= py + ph) {
+                && cursor.y >= py && cursor.y <= py + panelVisibleH) {
             return true;
         }
 
@@ -132,9 +164,12 @@ public class BuildMenu {
     public void update(Vector2f cursor) {
         if (!open) return;
         for (int i = 0; i < TYPES.length; i++) {
-            float[] b = cardBounds[i];
-            boolean hover = cursor.x >= b[0] && cursor.x <= b[0] + b[2]
-                         && cursor.y >= b[1] && cursor.y <= b[1] + b[3];
+            if (cardNodes[i].getCullHint() == Spatial.CullHint.Always) continue;
+            float cx = panelX() + PADDING * 0.5f;
+            float cw = PANEL_W - PADDING;
+            float cy = baseCardY[i] + scrollOffset;
+            boolean hover = cursor.x >= cx && cursor.x <= cx + cw
+                         && cursor.y >= cy && cursor.y <= cy + CARD_H;
             boolean canAfford = score.getScore() >= TYPES[i].scoreCost
                     && resources.canAfford(TYPES[i].woodCost, TYPES[i].stoneCost, 0);
             ColorRGBA base = CARD_COLORS[i];
@@ -155,38 +190,72 @@ public class BuildMenu {
 
         float px = panelX();
         float py = panelY();
-        float ph = HEADER_H + TYPES.length * (CARD_H + CARD_GAP) + PADDING;
+
+        // Total height if all cards were visible at once
+        float fullH = HEADER_H + TYPES.length * (CARD_H + CARD_GAP) + PADDING;
+
+        // Limit panel to available screen space (leave room above toolbar + some top margin)
+        float availH = cam.getHeight() - py - 50f;
+        panelVisibleH = Math.min(fullH, availH);
+        cardsViewH    = panelVisibleH - HEADER_H - PADDING;
+        maxScroll     = Math.max(0f, TYPES.length * (CARD_H + CARD_GAP) - cardsViewH);
 
         panel = new Node("buildMenu");
 
         // ── Outer border ──
         addQuad(panel, "border",
-                px - 3f, py - 3f, PANEL_W + 6f, ph + 6f, 0f,
-                new ColorRGBA(0.55f, 0.42f, 0.12f, 0.95f)); // gold border
+                px - 3f, py - 3f, PANEL_W + 6f, panelVisibleH + 6f, 0f,
+                new ColorRGBA(0.55f, 0.42f, 0.12f, 0.95f));
 
         // ── Panel background ──
         addQuad(panel, "bg",
-                px, py, PANEL_W, ph, 1f,
-                new ColorRGBA(0.06f, 0.05f, 0.12f, 0.95f)); // deep indigo
+                px, py, PANEL_W, panelVisibleH, 1f,
+                new ColorRGBA(0.06f, 0.05f, 0.12f, 0.95f));
 
-        // ── Header bar ──
+        // ── Header bar (at top of panel) ──
         addQuad(panel, "header",
-                px, py + ph - HEADER_H, PANEL_W, HEADER_H, 2f,
-                new ColorRGBA(0.44f, 0.30f, 0.08f, 0.98f)); // amber header
+                px, py + panelVisibleH - HEADER_H, PANEL_W, HEADER_H, 2f,
+                new ColorRGBA(0.44f, 0.30f, 0.08f, 0.98f));
 
         // Header title
-        BitmapText title = bitmapText(font, "  Build",
-                px + PADDING, py + ph - 6f, 2f,
+        String titleStr = maxScroll > 0f ? "  Build  (scroll \u25bc\u25b2)" : "  Build";
+        BitmapText title = bitmapText(font, titleStr,
+                px + PADDING, py + panelVisibleH - 6f, 2f,
                 new ColorRGBA(1f, 0.95f, 0.78f, 1f), 1.15f);
         panel.attachChild(title);
 
+        // ── Thin top/bottom mask strips to hide cards peeking under the chrome ──
+        // Bottom strip (covers below cards viewport)
+        addQuad(panel, "maskBottom",
+                px, py, PANEL_W, PADDING, 8f,
+                new ColorRGBA(0.06f, 0.05f, 0.12f, 0.98f));
+        // Top strip (covers above cards viewport, just under header)
+        addQuad(panel, "maskTop",
+                px, py + panelVisibleH - HEADER_H - 2f, PANEL_W, 4f, 8f,
+                new ColorRGBA(0.06f, 0.05f, 0.12f, 0.98f));
+
+        // ── Scroll hint (bottom right) ──
+        scrollHintText = bitmapText(font, "",
+                px + PANEL_W - 85f, py + 10f, 9f,
+                new ColorRGBA(0.70f, 0.70f, 0.70f, 0.80f), 0.72f);
+        panel.attachChild(scrollHintText);
+
         // ── Building cards ──
+        // baseCardY[i] = bottom edge of card i when scrollOffset = 0
+        // Cards are stacked top-to-bottom: card 0 at highest Y, card N-1 at lowest Y
         for (int i = 0; i < TYPES.length; i++) {
-            BuildingType type = TYPES[i];
-            float cardY = py + ph - HEADER_H - (i + 1) * (CARD_H + CARD_GAP) + CARD_GAP;
-            buildCard(panel, font, type, i, px, cardY);
-            cardBounds[i] = new float[]{px + PADDING * 0.5f, cardY, PANEL_W - PADDING, CARD_H};
+            // Bottom edge Y of card i (scroll=0): just below header, stepping downward
+            float cardY = py + panelVisibleH - HEADER_H - (i + 1) * (CARD_H + CARD_GAP) + CARD_GAP;
+            baseCardY[i] = cardY;
+
+            Node cardNode = new Node("cardNode_" + i);
+            cardNodes[i] = cardNode;
+            buildCard(cardNode, font, TYPES[i], i, panelX(), cardY);
+            panel.attachChild(cardNode);
         }
+
+        updateCardVisibility();
+        updateScrollHint();
 
         panel.setCullHint(Spatial.CullHint.Always);
         guiNode.attachChild(panel);
@@ -197,7 +266,7 @@ public class BuildMenu {
         float cx = px + PADDING * 0.5f;
         float cw = PANEL_W - PADDING;
 
-        // Card border (slightly larger, brighter)
+        // Card border
         Material borderMat = mat(brighten(CARD_COLORS[idx], 0.75f));
         cardBorderMats[idx] = borderMat;
         Geometry border = quad("cardBorder_" + idx, cx - 2f, cardY - 2f, cw + 4f, CARD_H + 4f, 2f);
@@ -223,20 +292,20 @@ public class BuildMenu {
         parent.attachChild(nameText);
 
         // Score cost
-        String costStr = type.scoreCost + " \u2605"; // ★
+        String costStr = type.scoreCost + " \u2605";
         BitmapText costText = bitmapText(font, costStr,
                 cx + cw - 80f, cardY + CARD_H - 8f, 4f,
                 new ColorRGBA(1.0f, 0.85f, 0.15f, 1f), 0.95f);
         parent.attachChild(costText);
 
         // Wood + stone cost
-        String matStr = type.woodCost + " \u25a0 " + type.stoneCost + " \u25c6"; // ■ wood  ◆ stone
+        String matStr = type.woodCost + " \u25a0 " + type.stoneCost + " \u25c6";
         BitmapText matText = bitmapText(font, matStr,
                 cx + cw - 100f, cardY + CARD_H - 28f, 4f,
                 new ColorRGBA(0.70f, 0.90f, 0.55f, 1f), 0.78f);
         parent.attachChild(matText);
 
-        // Description (two lines, smaller)
+        // Description
         String[] lines = type.description.split("\n");
         for (int li = 0; li < lines.length; li++) {
             BitmapText desc = bitmapText(font, lines[li],
@@ -246,8 +315,35 @@ public class BuildMenu {
         }
     }
 
-    private void rebuildCards() {
-        // Just force affordability colour update — colours set in update()
+    /** Move all card nodes by the current scrollOffset. */
+    private void updateCardsTranslation() {
+        for (Node cardNode : cardNodes) {
+            cardNode.setLocalTranslation(0f, scrollOffset, 0f);
+        }
+    }
+
+    /** Cull cards whose center lies outside the visible cards viewport. */
+    private void updateCardVisibility() {
+        float py = panelY();
+        float viewBottom = py + PADDING;
+        float viewTop    = py + panelVisibleH - HEADER_H;
+
+        for (int i = 0; i < TYPES.length; i++) {
+            float cardCenter = baseCardY[i] + scrollOffset + CARD_H * 0.5f;
+            boolean visible = cardCenter >= viewBottom && cardCenter <= viewTop;
+            cardNodes[i].setCullHint(visible ? Spatial.CullHint.Dynamic : Spatial.CullHint.Always);
+        }
+    }
+
+    private void updateScrollHint() {
+        if (maxScroll <= 0f) {
+            scrollHintText.setText("");
+            return;
+        }
+        boolean canUp   = scrollOffset > 0f;
+        boolean canDown = scrollOffset < maxScroll;
+        String hint = (canUp ? "\u25b2 " : "  ") + (canDown ? "\u25bc" : "");
+        scrollHintText.setText(hint);
     }
 
     private void selectBuilding(BuildingType type) {
@@ -272,7 +368,6 @@ public class BuildMenu {
     }
 
     private float panelY() {
-        // Just above the bottom toolbar (toolbar is ~64px + 10px margin)
         return 80f;
     }
 
