@@ -166,6 +166,8 @@ public class BuildingRenderer {
             attachPaddock(node);
         } else if (b.getType() == BuildingType.FIREPLACE) {
             attachFireplace(node, (Fireplace) b);
+        } else if (b.getType() == BuildingType.FISHER_HUT) {
+            attachFisherHut(node);
         }
     }
 
@@ -217,6 +219,7 @@ public class BuildingRenderer {
             case HUNTER_HUT          -> new ColorRGBA(0.32f, 0.45f, 0.20f, 1f);
             case PADDOCK             -> new ColorRGBA(0.58f, 0.40f, 0.18f, 1f);
             case FIREPLACE           -> new ColorRGBA(0.55f, 0.22f, 0.04f, 1f);
+            case FISHER_HUT          -> new ColorRGBA(0.20f, 0.45f, 0.55f, 1f);
         };
         ColorRGBA startColor = new ColorRGBA(0.55f, 0.38f, 0.12f, 1f); // raw wood
 
@@ -684,6 +687,43 @@ public class BuildingRenderer {
         });
     }
 
+    private void attachFisherHut(Node node) {
+        // Main hut body — blue-grey weathered wood
+        Geometry hut = box(0.36f, 0.36f, 0.40f, new ColorRGBA(0.20f, 0.45f, 0.55f, 1f), "hut");
+        hut.setLocalTranslation(0, 0.36f, 0);
+        node.attachChild(hut);
+
+        // Roof — darker teal
+        Geometry roof = box(0.44f, 0.14f, 0.48f, new ColorRGBA(0.12f, 0.28f, 0.38f, 1f), "roof");
+        roof.setLocalTranslation(0, 0.86f, 0);
+        node.attachChild(roof);
+
+        // Dock/pier platform extending toward +Z (toward water)
+        Geometry dock = box(0.30f, 0.05f, 0.35f, new ColorRGBA(0.45f, 0.32f, 0.14f, 1f), "dock");
+        dock.setLocalTranslation(0, 0.05f, 0.85f);
+        node.attachChild(dock);
+
+        // Dock support post left
+        Geometry postL = box(0.04f, 0.18f, 0.04f, new ColorRGBA(0.35f, 0.22f, 0.08f, 1f), "dockPostL");
+        postL.setLocalTranslation(-0.22f, 0.18f, 1.12f);
+        node.attachChild(postL);
+
+        // Dock support post right
+        Geometry postR = box(0.04f, 0.18f, 0.04f, new ColorRGBA(0.35f, 0.22f, 0.08f, 1f), "dockPostR");
+        postR.setLocalTranslation(0.22f, 0.18f, 1.12f);
+        node.attachChild(postR);
+
+        // Fishing rod leaning against hut
+        Geometry rod = box(0.018f, 0.30f, 0.018f, new ColorRGBA(0.40f, 0.25f, 0.08f, 1f), "rod");
+        rod.setLocalTranslation(0.40f, 0.46f, 0.25f);
+        node.attachChild(rod);
+
+        // Bucket (for fish)
+        Geometry bucket = box(0.08f, 0.08f, 0.08f, new ColorRGBA(0.62f, 0.58f, 0.45f, 1f), "bucket");
+        bucket.setLocalTranslation(-0.42f, 0.18f, 0.22f);
+        node.attachChild(bucket);
+    }
+
     // ── Ghost preview ─────────────────────────────────────────────────────────
 
     /**
@@ -765,6 +805,11 @@ public class BuildingRenderer {
                 ghostBox(node,  0.00f, 0.08f,  0.38f, 0.10f, 0.08f, 0.10f); // stone N
                 ghostBox(node,  0.00f, 0.08f, -0.38f, 0.10f, 0.08f, 0.10f); // stone S
                 ghostBox(node,  0.00f, 0.10f,  0.00f, 0.28f, 0.05f, 0.05f); // log
+            }
+            case FISHER_HUT -> {
+                ghostBox(node,  0f, 0.36f,  0f, 0.36f, 0.36f, 0.40f); // hut body
+                ghostBox(node,  0f, 0.82f,  0f, 0.44f, 0.14f, 0.48f); // roof
+                ghostBox(node,  0f, 0.06f, 0.85f, 0.30f, 0.06f, 0.35f); // dock platform
             }
         }
     }

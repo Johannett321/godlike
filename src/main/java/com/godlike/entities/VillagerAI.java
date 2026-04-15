@@ -4,6 +4,7 @@ import com.godlike.buildings.Building;
 import com.godlike.buildings.CarpenterWorkshop;
 import com.godlike.buildings.Farm;
 import com.godlike.buildings.Fireplace;
+import com.godlike.buildings.FisherHut;
 import com.godlike.buildings.House;
 import com.godlike.buildings.HunterHut;
 import com.godlike.buildings.Paddock;
@@ -99,6 +100,17 @@ public class VillagerAI {
     private float  farmerCooldown = 8f;
     private Runnable onBellyFlop;
 
+    // ── Fisher AI state ────────────────────────────────────────────────────────
+    private static final float FISH_DURATION_MIN   = 12f;
+    private static final float FISH_DURATION_MAX   = 18f;
+    private static final float FISH_COOLDOWN_MIN   = 20f;
+    private static final float FISH_COOLDOWN_MAX   = 35f;
+    private static final int   FISH_SEARCH_RANGE   = 15; // tile radius around hut
+    private float fishTimer    = 0f;
+    private float fishDuration = 15f;
+    private float fishCooldown = 5f;
+    private boolean fishReturningToHut = false;
+
     public void setTreeRenderer(TreeRenderer tr) { this.treeRenderer = tr; }
     public void setNightFn(java.util.function.Supplier<Boolean> fn) { this.isNightFn = fn; }
     public void setOnWoodDeposited(Runnable cb) { this.onWoodDeposited = cb; }
@@ -148,6 +160,7 @@ public class VillagerAI {
             case CARRYING    -> updateCarrying(v, tpf);
             case MINING      -> updateMining(v, tpf);
             case EATING      -> updateEating(v, tpf);
+            case FISHING     -> updateFishing(v, tpf);
         }
     }
 
@@ -241,6 +254,29 @@ public class VillagerAI {
             }
         }
 
+        // Fisher: tick cooldown; walk to nearest shore tile when ready
+        if (v.getJob() == Job.FISHER && v.getAgeStage() == AgeStage.ADULT) {
+            if (fishReturningToHut && v.getWorkplace() != null) {
+                walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
+                return;
+            }
+            fishCooldown -= tpf;
+            if (fishCooldown <= 0f) {
+                fishCooldown = FISH_COOLDOWN_MIN + rng.nextFloat() * (FISH_COOLDOWN_MAX - FISH_COOLDOWN_MIN);
+                Building wp = v.getWorkplace();
+                if (wp instanceof FisherHut) {
+                    int[] shore = findNearestShore(wp.getTileX(), wp.getTileZ());
+                    if (shore != null) {
+                        fishDuration = FISH_DURATION_MIN + rng.nextFloat() * (FISH_DURATION_MAX - FISH_DURATION_MIN);
+                        walkTo(v, shore[0], shore[1]);
+                        return;
+                    }
+                    // No shore found — idle longer
+                    fishCooldown = FISH_COOLDOWN_MAX;
+                }
+            }
+        }
+
         // ── Idle timer gate (Priority 5+) ─────────────────────────────────────
         v.setIdleTimer(v.getIdleTimer() + tpf);
 
@@ -295,7 +331,7 @@ public class VillagerAI {
                     walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
                     return;
                 }
-            } else if (v.getJob() != Job.STONECUTTER) {
+            } else if (v.getJob() != Job.STONECUTTER && v.getJob() != Job.FISHER) {
                 walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
                 return;
             }
@@ -424,6 +460,42 @@ public class VillagerAI {
                     v.setState(VillagerState.MINING);
                     mineTimer = 0f;
                     mineDuration = MINE_DURATION_MIN + rng.nextFloat() * (MINE_DURATION_MAX - MINE_DURATION_MIN);
+                } else {
+                    v.setState(VillagerState.IDLE);
+                }
+            }
+            return;
+        }
+
+        // Fisher-specific arrival logic
+        if (v.getJob() == Job.FISHER) {
+            if (fishReturningToHut) {
+                // Depositing catch at hut
+                if (v.getWorkplace() instanceof FisherHut) {
+                    resources.addFood(2);
+                }
+                fishReturningToHut = false;
+                v.setState(VillagerState.IDLE);
+            } else {
+                // Arrived at shore — start fishing
+                var tile = world.getTile(v.getTileX(), v.getTileZ());
+                boolean nearWater = false;
+                if (tile != null) {
+                    // Accept if on a shallow water tile or adjacent to one
+                    int size2 = world.getSize();
+                    outer2:
+                    for (int dx = -1; dx <= 1; dx++) {
+                        for (int dz2 = -1; dz2 <= 1; dz2++) {
+                            int nx = v.getTileX() + dx, nz = v.getTileZ() + dz2;
+                            if (nx < 0 || nx >= size2 || nz < 0 || nz >= size2) continue;
+                            var t2 = world.getTile(nx, nz);
+                            if (t2 != null && t2.type == TileType.SHALLOW_WATER) { nearWater = true; break outer2; }
+                        }
+                    }
+                }
+                if (nearWater) {
+                    v.setState(VillagerState.FISHING);
+                    fishTimer = 0f;
                 } else {
                     v.setState(VillagerState.IDLE);
                 }
@@ -595,6 +667,22 @@ public class VillagerAI {
                 walkTo(v, wp.getTileX(), wp.getTileZ());
             } else {
                 miningReturningToHut = false;
+                v.setState(VillagerState.IDLE);
+            }
+        }
+    }
+
+    private void updateFishing(Villager v, float tpf) {
+        fishTimer += tpf;
+        if (fishTimer >= fishDuration) {
+            fishTimer = 0f;
+            // Done fishing — head back to hut
+            fishReturningToHut = true;
+            Building wp = v.getWorkplace();
+            if (wp != null) {
+                walkTo(v, wp.getTileX(), wp.getTileZ());
+            } else {
+                fishReturningToHut = false;
                 v.setState(VillagerState.IDLE);
             }
         }
@@ -1060,6 +1148,41 @@ public class VillagerAI {
             float dz = b.getTileZ() - v.getPosZ();
             float dSq = dx * dx + dz * dz;
             if (dSq < bestDistSq) { bestDistSq = dSq; best = fp; }
+        }
+        return best;
+    }
+
+    /**
+     * Finds the nearest walkable tile adjacent to SHALLOW_WATER within FISH_SEARCH_RANGE
+     * of the given centre (hut position). Returns the walkable shore tile.
+     */
+    private int[] findNearestShore(int cx, int cz) {
+        int size = world.getSize();
+        int bestDist = Integer.MAX_VALUE;
+        int[] best = null;
+        for (int dx = -FISH_SEARCH_RANGE; dx <= FISH_SEARCH_RANGE; dx++) {
+            for (int dz = -FISH_SEARCH_RANGE; dz <= FISH_SEARCH_RANGE; dz++) {
+                int nx = cx + dx, nz = cz + dz;
+                if (nx < 0 || nx >= size || nz < 0 || nz >= size) continue;
+                var tile = world.getTile(nx, nz);
+                if (tile == null || !tile.isWalkable()) continue;
+                // Must be adjacent to at least one SHALLOW_WATER tile
+                boolean adjacentToWater = false;
+                int[][] dirs = {{1,0},{-1,0},{0,1},{0,-1}};
+                for (int[] d : dirs) {
+                    var neighbor = world.getTile(nx + d[0], nz + d[1]);
+                    if (neighbor != null && neighbor.type == TileType.SHALLOW_WATER) {
+                        adjacentToWater = true;
+                        break;
+                    }
+                }
+                if (!adjacentToWater) continue;
+                int dist = Math.abs(dx) + Math.abs(dz);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = new int[]{nx, nz};
+                }
+            }
         }
         return best;
     }

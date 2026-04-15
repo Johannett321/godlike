@@ -267,6 +267,7 @@ public class HUD {
             case CARPENTER     -> "Carpenter";
             case HUNTER        -> "Hunter";
             case ANIMAL_FARMER -> "Animal Farmer";
+            case FISHER        -> "Fisher";
         };
         String state = switch (v.getState()) {
             case IDLE        -> "Wandering";
@@ -283,6 +284,7 @@ public class HUD {
             case CARRYING    -> "Carrying animal";
             case MINING      -> "Mining in dungeon";
             case EATING      -> "Eating";
+            case FISHING     -> "Fishing";
         };
         String home = v.getHome() != null ? "Yes" : "No home";
         String age  = v.getAgeStage().name().charAt(0)

@@ -7,5 +7,6 @@ public enum Job {
     WOODCUTTER,
     CARPENTER,
     HUNTER,
-    ANIMAL_FARMER
+    ANIMAL_FARMER,
+    FISHER
 }

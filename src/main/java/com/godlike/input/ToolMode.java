@@ -11,5 +11,6 @@ public enum ToolMode {
     BUILD_HUNTER_HUT,
     BUILD_PADDOCK,
     BUILD_FIREPLACE,
+    BUILD_FISHER_HUT,
     DEMOLISH
 }

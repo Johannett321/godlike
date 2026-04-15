@@ -377,6 +377,16 @@ public class VillagerRenderer {
                 arms[0].setLocalTranslation(-0.40f, 0.08f + eatBob, -0.22f);
                 arms[1].setLocalTranslation( 0.40f, 0.08f + eatBob, -0.22f);
 
+            } else if (state == VillagerState.FISHING) {
+                // Right arm extended forward and slightly down (holding rod), gentle sway
+                float[] timer = buildAnimMap.computeIfAbsent(v, k -> new float[]{0f});
+                timer[0] += tpf;
+                float sway = FastMath.sin(timer[0] * 1.2f) * 0.025f; // gentle idle bob
+                // Right arm: extended forward (rod-holding pose)
+                arms[1].setLocalTranslation( 0.40f, -0.04f + sway, -0.20f);
+                // Left arm: relaxed at side, slight corresponding sway
+                arms[0].setLocalTranslation(-0.40f, -0.07f - sway * 0.5f, 0f);
+
             } else {
                 buildAnimMap.remove(v);
                 walkAnimMap.remove(v);
@@ -572,6 +582,13 @@ public class VillagerRenderer {
                 string.setLocalTranslation(-0.44f, 0.04f, -0.14f);
                 node.attachChild(string);
             }
+            case FISHER -> {
+                // Fishing rod: thin long handle
+                Geometry rod = geo("accessory", new Box(0.018f, 0.28f, 0.018f),
+                        new ColorRGBA(0.38f, 0.22f, 0.06f, 1f));
+                rod.setLocalTranslation(0.46f, -0.08f, -0.05f);
+                node.attachChild(rod);
+            }
             default -> {} // NONE, WOODCUTTER, ANIMAL_FARMER — no accessory
         }
     }
@@ -612,6 +629,7 @@ public class VillagerRenderer {
             case CARPENTER     -> new ColorRGBA(0.82f, 0.50f, 0.14f, 1f); // amber orange
             case HUNTER        -> new ColorRGBA(0.36f, 0.48f, 0.22f, 1f); // forest green
             case ANIMAL_FARMER -> new ColorRGBA(0.55f, 0.40f, 0.70f, 1f); // soft purple
+            case FISHER        -> new ColorRGBA(0.22f, 0.45f, 0.62f, 1f); // ocean blue
         };
     }
 
@@ -625,6 +643,7 @@ public class VillagerRenderer {
             case HUNTER        -> new ColorRGBA(0.22f, 0.32f, 0.12f, 1f); // dark green hood
             case ANIMAL_FARMER -> new ColorRGBA(0.42f, 0.28f, 0.55f, 1f); // purple cap
             case NONE          -> new ColorRGBA(0.54f, 0.46f, 0.34f, 1f); // plain cap
+            case FISHER        -> new ColorRGBA(0.12f, 0.28f, 0.42f, 1f); // navy cap
         };
     }
 
