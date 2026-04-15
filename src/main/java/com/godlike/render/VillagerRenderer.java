@@ -250,16 +250,37 @@ public class VillagerRenderer {
                 }
 
             } else if (state == VillagerState.GATHERING && job == Job.CARPENTER) {
-                // Axe-chop: left arm (axe side) makes a big arc, right balances
+                // Asymmetric axe-chop: quick downswing (30% of cycle), slow backswing (70%)
+                // Axe is in the right arm (arms[1]); left arm stays at rest
                 float[] timer = buildAnimMap.computeIfAbsent(v, k -> new float[]{0f});
                 timer[0] += tpf;
-                float chop = (FastMath.sin(timer[0] * 9f) + 1f) / 2f; // 0→1
-                float armLdY =  chop * 0.36f;
-                float armLdZ = -chop * 0.25f;
-                arms[0].setLocalTranslation(-0.40f, -0.07f + armLdY, armLdZ);
-                arms[1].setLocalTranslation( 0.40f, -0.07f + (1f - chop) * 0.10f, (1f - chop) * 0.08f);
-                // Axe accessory follows left arm
-                if (acc != null) acc.setLocalTranslation(-0.46f, -0.08f + armLdY, armLdZ);
+                float CYCLE = 0.80f;
+                float phase = (timer[0] % CYCLE) / CYCLE; // 0..1 within one chop cycle
+                float chop; // 0 = arm raised (top), 1 = arm at impact (low/forward)
+                if (phase < 0.30f) {
+                    // Quick downswing — ease-in (accelerates toward impact)
+                    float t = phase / 0.30f; // 0→1
+                    chop = t * t; // quadratic ease-in
+                } else {
+                    // Slow backswing — ease-out (decelerates on the way up)
+                    float t = (phase - 0.30f) / 0.70f; // 0→1
+                    chop = 1f - t * t; // quadratic ease-out back to raised position
+                }
+                // Right arm: raised overhead at chop=0, swung forward/down at chop=1
+                // Use rotation: -120° = arm overhead (raised), -5° = arm forward/down (impact)
+                float chopAngle = FastMath.DEG_TO_RAD * (-120f + chop * 115f);
+                com.jme3.math.Quaternion chopRot = new com.jme3.math.Quaternion();
+                chopRot.fromAngleAxis(chopAngle, Vector3f.UNIT_X);
+                arms[1].setLocalRotation(chopRot);
+                arms[1].setLocalTranslation(0.40f, -0.07f, 0f);
+                // Left arm at rest
+                arms[0].setLocalRotation(com.jme3.math.Quaternion.IDENTITY);
+                arms[0].setLocalTranslation(-0.40f, -0.07f, 0f);
+                // Axe accessory follows right arm rotation
+                if (acc != null) {
+                    acc.setLocalRotation(chopRot);
+                    acc.setLocalTranslation(0.46f, -0.08f, 0f);
+                }
 
             } else if (state == VillagerState.WORKING && job == Job.FARMER) {
                 // Hoe rhythm: alternate arms in a slow digging push
