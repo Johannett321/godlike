@@ -22,6 +22,7 @@ import com.jme3.scene.Geometry;
 import com.jme3.scene.Node;
 import com.jme3.scene.Spatial;
 import com.jme3.scene.shape.Box;
+import com.jme3.scene.shape.Sphere;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -52,6 +53,10 @@ public class BuildingRenderer {
     private final Map<Fireplace, PointLight> fireLights     = new HashMap<>();
     /** Base radius per light (before flicker offset). */
     private final Map<Fireplace, Float>      fireBaseRadius = new HashMap<>();
+    /** Warm glow sphere material per fireplace — faked ambient halo for Unshaded geometry. */
+    private final Map<Fireplace, Material>   fireGlowMats   = new HashMap<>();
+    /** Base alpha for the glow halo (0 = off, up to ~0.08 when fully lit). */
+    private final Map<Fireplace, Float>      fireGlowBase   = new HashMap<>();
     private float flickerTime = 0f;
 
     public void setOnConstructed(Consumer<Building> cb) { this.onConstructed = cb; }
@@ -87,6 +92,8 @@ public class BuildingRenderer {
             PointLight light = fireLights.remove(fp);
             if (light != null) sceneNode.removeLight(light);
             fireBaseRadius.remove(fp);
+            fireGlowMats.remove(fp);
+            fireGlowBase.remove(fp);
         }
         if (b.getSceneNode() != null) {
             b.getSceneNode().removeFromParent();
@@ -100,14 +107,27 @@ public class BuildingRenderer {
     public void updateFireLights(float tpf) {
         flickerTime += tpf;
         for (Map.Entry<Fireplace, PointLight> e : fireLights.entrySet()) {
-            Float base = fireBaseRadius.get(e.getKey());
+            Fireplace fp  = e.getKey();
+            Float base    = fireBaseRadius.get(fp);
             if (base == null || base <= 0f) continue;
             // Two-frequency flicker — each fireplace uses its id as a phase offset
-            int id = e.getKey().hashCode();
+            int id = fp.hashCode();
             float flicker = (float)(
                 Math.sin(flickerTime * 8.1f + id) * 0.7f
               + Math.sin(flickerTime * 13.4f + id * 0.6f) * 0.35f);
             e.getValue().setRadius(Math.max(0f, base + flicker));
+
+            // Flicker the warm glow halo alpha (Unshaded geometry ignores PointLight,
+            // so we fake the light with a semi-transparent sphere instead).
+            Material glowMat  = fireGlowMats.get(fp);
+            Float    glowBase = fireGlowBase.get(fp);
+            if (glowMat != null && glowBase != null && glowBase > 0f) {
+                float alphaFlicker = (float)(
+                    Math.sin(flickerTime * 7.3f + id * 1.1f) * 0.012f
+                  + Math.sin(flickerTime * 11.7f + id * 0.8f) * 0.006f);
+                float alpha = Math.max(0f, glowBase + alphaFlicker);
+                glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, alpha));
+            }
         }
     }
 
@@ -588,6 +608,25 @@ public class BuildingRenderer {
         fireLights.put(fp, fireLight);
         fireBaseRadius.put(fp, 0f);
 
+        // ── Warm glow halo ────────────────────────────────────────────────────
+        // All game geometry uses Unshaded.j3md, which ignores PointLight entirely.
+        // To fake a visible warm glow we overlay a large semi-transparent sphere
+        // using Unshaded.j3md with BlendMode.Alpha.  Alpha is driven from the
+        // state callback below and flickered each frame in updateFireLights().
+        Material glowMat = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
+        glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0f)); // alpha=0 until lit
+        glowMat.getAdditionalRenderState().setBlendMode(RenderState.BlendMode.Alpha);
+        glowMat.getAdditionalRenderState().setDepthWrite(false);
+        glowMat.getAdditionalRenderState().setFaceCullMode(RenderState.FaceCullMode.Front); // back-face only so interior stays clear
+        Geometry glowSphere = new Geometry("fireGlow", new Sphere(8, 8, 2.8f));
+        glowSphere.setMaterial(glowMat);
+        glowSphere.setLocalTranslation(0f, 0.6f, 0f);
+        glowSphere.setQueueBucket(RenderQueue.Bucket.Transparent);
+        glowSphere.setShadowMode(RenderQueue.ShadowMode.Off);
+        node.attachChild(glowSphere);
+        fireGlowMats.put(fp, glowMat);
+        fireGlowBase.put(fp, 0f);
+
         // ── State callback ────────────────────────────────────────────────────
         fp.setOnStateChanged(state -> {
             switch (state) {
@@ -597,6 +636,8 @@ public class BuildingRenderer {
                     emberMat.setColor("Color", new ColorRGBA(0.15f, 0.06f, 0.01f, 1f));
                     fireLight.setRadius(0f);
                     fireBaseRadius.put(fp, 0f);
+                    fireGlowBase.put(fp, 0f);
+                    glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0f));
                     foodCube.setCullHint(Spatial.CullHint.Always);
                 }
                 case LIGHTING -> {
@@ -605,6 +646,8 @@ public class BuildingRenderer {
                     emberMat.setColor("Color", new ColorRGBA(0.70f, 0.28f, 0.04f, 1f));
                     fireLight.setRadius(3.5f);
                     fireBaseRadius.put(fp, 3.5f);
+                    fireGlowBase.put(fp, 0.04f);
+                    glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0.04f));
                     foodCube.setCullHint(Spatial.CullHint.Always);
                 }
                 case LIT -> {
@@ -613,6 +656,8 @@ public class BuildingRenderer {
                     emberMat.setColor("Color", new ColorRGBA(1.0f, 0.50f, 0.06f, 1f));
                     fireLight.setRadius(6.5f);
                     fireBaseRadius.put(fp, 6.5f);
+                    fireGlowBase.put(fp, 0.055f);
+                    glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0.055f));
                     foodCube.setCullHint(Spatial.CullHint.Always);
                 }
                 case COOKING -> {
@@ -621,6 +666,8 @@ public class BuildingRenderer {
                     emberMat.setColor("Color", new ColorRGBA(1.0f, 0.65f, 0.10f, 1f));
                     fireLight.setRadius(7.5f);
                     fireBaseRadius.put(fp, 7.5f);
+                    fireGlowBase.put(fp, 0.07f);
+                    glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0.07f));
                     foodCube.setCullHint(Spatial.CullHint.Dynamic);
                 }
                 case FOOD_READY -> {
@@ -629,6 +676,8 @@ public class BuildingRenderer {
                     emberMat.setColor("Color", new ColorRGBA(1.0f, 0.80f, 0.20f, 1f));
                     fireLight.setRadius(8.5f);
                     fireBaseRadius.put(fp, 8.5f);
+                    fireGlowBase.put(fp, 0.08f);
+                    glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0.08f));
                     foodCube.setCullHint(Spatial.CullHint.Dynamic);
                 }
             }
