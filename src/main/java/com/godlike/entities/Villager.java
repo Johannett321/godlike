@@ -37,6 +37,11 @@ public class Villager {
     private float happiness = 50f;
     private float idleTimer = 0f;
 
+    // Hunger: 100 = full, 0 = starved. Drains over time; children don't eat.
+    private float hunger = 80f;
+    // Offset so villagers don't all get hungry at the same time (seconds)
+    private float hungerOffset;
+
     // Carpenter AI flag: true while walking back to workshop with wood
     private boolean returningToWorkshop = false;
 
@@ -115,6 +120,10 @@ public class Villager {
     public float getFacingAngle()                { return facingAngle; }
     public void setFacingAngle(float a)          { facingAngle = a; }
     public void clearFacingAngle()               { facingAngle = Float.NaN; }
+    public float getHunger()                     { return hunger; }
+    public void  setHunger(float h)              { hunger = Math.max(0f, Math.min(100f, h)); }
+    public float getHungerOffset()               { return hungerOffset; }
+    public void  setHungerOffset(float o)        { hungerOffset = o; }
 
     // ── Path & Movement ───────────────────────────────────────────────────────
 

@@ -3,6 +3,7 @@ package com.godlike.entities;
 import com.godlike.buildings.Building;
 import com.godlike.buildings.CarpenterWorkshop;
 import com.godlike.buildings.Farm;
+import com.godlike.buildings.Fireplace;
 import com.godlike.buildings.House;
 import com.godlike.buildings.HunterHut;
 import com.godlike.buildings.Paddock;
@@ -23,10 +24,15 @@ import java.util.*;
  */
 public class VillagerAI {
 
-    private static final float WANDER_INTERVAL_MIN = 3f;
-    private static final float WANDER_INTERVAL_MAX = 6f;
-    private static final float WORK_DURATION = 10f;
-    private static final float GATHER_DURATION = 8f; // seconds spent chopping at a forest tile
+    private static final float WANDER_INTERVAL_MIN  = 3f;
+    private static final float WANDER_INTERVAL_MAX  = 6f;
+    private static final float WORK_DURATION        = 10f;
+    private static final float GATHER_DURATION      = 8f;  // seconds spent chopping at a forest tile
+    private static final float HUNGER_CYCLE_SECS    = 360f; // seconds to drain hunger 100→0 (one game day)
+    private static final float HUNGER_THRESHOLD     = 40f;  // hunger level that triggers eating
+    private static final float EATING_DURATION      = 6f;   // seconds spent eating
+
+    private enum FireplaceMode { NONE, LIGHTING, COOKING }
 
     private final WorldMap world;
     private final ResourceSystem resources;
@@ -40,6 +46,12 @@ public class VillagerAI {
     private int postWorkWanders = 0; // forced random wanders before returning to workplace
     private com.godlike.buildings.Building constructionSite = null;
     private Runnable onWoodDeposited;
+
+    // ── Fireplace / eating AI state ────────────────────────────────────────────
+    private Fireplace    targetFireplace = null;
+    private FireplaceMode fireplaceMode  = FireplaceMode.NONE;
+    private float        eatingTimer     = 0f;
+    private Runnable     onStarved;
 
     // ── Carpenter gather target ────────────────────────────────────────────────
     private int gatherTargetX = 0, gatherTargetZ = 0; // the forest tile being chopped
@@ -86,8 +98,15 @@ public class VillagerAI {
     public void setOnAnimalKilled(java.util.function.Consumer<Animal> cb) { this.onAnimalKilled = cb; }
     public void setOnStoneDeposited(Runnable cb) { this.onStoneDeposited = cb; }
     public void setOnBellyFlop(Runnable cb)     { this.onBellyFlop = cb; }
+    public void setOnStarved(Runnable cb)       { this.onStarved = cb; }
     /** Called when the target construction site is demolished externally. */
     public void clearConstructionSite() { constructionSite = null; }
+    /** Called when a villager is killed — releases any claimed fireplace. */
+    public void clearEatingState(Villager v) {
+        if (targetFireplace != null) { targetFireplace.release(v); targetFireplace = null; }
+        fireplaceMode = FireplaceMode.NONE;
+        eatingTimer = 0f;
+    }
 
     public VillagerAI(WorldMap world, ResourceSystem resources, long seed) {
         this.world = world;
@@ -96,6 +115,15 @@ public class VillagerAI {
     }
 
     public void update(Villager v, float tpf) {
+        // Drain hunger for adults; starvation fires immediately when it hits 0
+        if (v.getAgeStage() == AgeStage.ADULT) {
+            v.setHunger(v.getHunger() - (100f / HUNGER_CYCLE_SECS) * tpf);
+            if (v.getHunger() <= 0f) {
+                if (onStarved != null) onStarved.run();
+                return; // villager is being removed from the world
+            }
+        }
+
         switch (v.getState()) {
             case IDLE        -> updateIdle(v, tpf);
             case WALKING     -> updateWalking(v, tpf);
@@ -110,6 +138,7 @@ public class VillagerAI {
             case BELLY_FLOP  -> updateBellyFlop(v, tpf);
             case CARRYING    -> updateCarrying(v, tpf);
             case MINING      -> updateMining(v, tpf);
+            case EATING      -> updateEating(v, tpf);
         }
     }
 
@@ -119,13 +148,39 @@ public class VillagerAI {
         // Clear any leftover swim state from a previous walk
         if (v.isSwimming()) { v.setSwimming(false); v.setSpeedMult(1.0f); }
 
-        // At night, adults go home to sleep
+        // ── Priority 1: Eating ────────────────────────────────────────────────
+        // Checked every frame, beats sleep and construction.
+        if (v.getAgeStage() == AgeStage.ADULT && v.getHunger() < HUNGER_THRESHOLD) {
+            Fireplace fp = findNearestFireplace(v);
+            if (fp != null && fp.claim(v)) {
+                targetFireplace = fp;
+                walkTo(v, fp.getTileX(), fp.getTileZ());
+                return;
+            }
+            // No unclaimed fireplace — hunger keeps draining; starvation fires at 0
+        }
+
+        // ── Priority 2: Sleeping ──────────────────────────────────────────────
+        // Only if not hungry (eating wins at night too).
         if (isNightFn.get() && v.getAgeStage() == AgeStage.ADULT && v.getHome() != null) {
             goingHome = true;
             walkTo(v, v.getHome().getTileX(), v.getHome().getTileZ());
             return;
         }
 
+        // ── Priority 3: Construction ──────────────────────────────────────────
+        // Checked every frame so no idle-timer delay before volunteering to build.
+        if (v.getAgeStage() == AgeStage.ADULT) {
+            com.godlike.buildings.Building site = findConstructionSite(v);
+            if (site != null) {
+                site.setBuilder(v);
+                constructionSite = site;
+                walkTo(v, site.getTileX(), site.getTileZ());
+                return;
+            }
+        }
+
+        // ── Job-specific cooldown ticks (Priority 4) ──────────────────────────
         // Hunter: tick hunt cooldown; go hunt when ready
         if (v.getJob() == Job.HUNTER && v.getAgeStage() == AgeStage.ADULT) {
             huntCooldown -= tpf;
@@ -177,22 +232,12 @@ public class VillagerAI {
             }
         }
 
+        // ── Idle timer gate (Priority 5+) ─────────────────────────────────────
         v.setIdleTimer(v.getIdleTimer() + tpf);
 
         if (v.getIdleTimer() < nextWanderTime) return;
         v.setIdleTimer(0f);
         nextWanderTime = WANDER_INTERVAL_MIN + rng.nextFloat() * (WANDER_INTERVAL_MAX - WANDER_INTERVAL_MIN);
-
-        // Construction is highest priority — preempts job work and post-work wandering
-        if (v.getAgeStage() == AgeStage.ADULT) {
-            com.godlike.buildings.Building site = findConstructionSite(v);
-            if (site != null) {
-                site.setBuilder(v);
-                constructionSite = site;
-                walkTo(v, site.getTileX(), site.getTileZ());
-                return;
-            }
-        }
 
         // After finishing work, wander freely for a few ticks before returning.
         // Skip if farmer has a ready crop — harvest is time-sensitive.
@@ -254,6 +299,17 @@ public class VillagerAI {
     }
 
     private void updateWalking(Villager v, float tpf) {
+        // Interrupt walk if adult becomes hungry and isn't already heading to a fireplace
+        if (v.getAgeStage() == AgeStage.ADULT && v.getHunger() < HUNGER_THRESHOLD
+                && targetFireplace == null && !goingHome) {
+            Fireplace fp = findNearestFireplace(v);
+            if (fp != null && fp.claim(v)) {
+                targetFireplace = fp;
+                walkTo(v, fp.getTileX(), fp.getTileZ());
+                return;
+            }
+        }
+
         // Detect shallow-water crossing — slow villager and flag for swim animation
         var curTile = world.getTile(v.getTileX(), v.getTileZ());
         boolean onWater = curTile != null && curTile.isWater();
@@ -303,6 +359,18 @@ public class VillagerAI {
 
         boolean arrived = v.stepAlongPath(tpf);
         if (!arrived) return;
+
+        // Fireplace arrival — takes priority over all other arrival logic
+        if (targetFireplace != null) {
+            boolean nearFP = Math.abs(v.getTileX() - targetFireplace.getTileX()) <= 1
+                          && Math.abs(v.getTileZ() - targetFireplace.getTileZ()) <= 1;
+            if (nearFP) {
+                handleFireplaceArrival(v);
+            } else {
+                walkTo(v, targetFireplace.getTileX(), targetFireplace.getTileZ());
+            }
+            return;
+        }
 
         // Carpenter-specific arrival logic
         if (v.getJob() == Job.CARPENTER) {
@@ -410,6 +478,39 @@ public class VillagerAI {
 
     private void updateWorking(Villager v, float tpf) {
         workTimer += tpf;
+
+        // Fireplace LIGHTING mode — wait LIGHTING_DURATION then move to cooking
+        if (fireplaceMode == FireplaceMode.LIGHTING) {
+            if (workTimer >= Fireplace.LIGHTING_DURATION) {
+                workTimer = 0f;
+                if (targetFireplace != null) {
+                    targetFireplace.finishLighting();
+                    startCookingAtFireplace(v);
+                } else {
+                    fireplaceMode = FireplaceMode.NONE;
+                    v.setState(VillagerState.IDLE);
+                }
+            }
+            return;
+        }
+
+        // Fireplace COOKING mode — wait COOKING_DURATION then enter EATING
+        if (fireplaceMode == FireplaceMode.COOKING) {
+            if (workTimer >= Fireplace.COOKING_DURATION) {
+                workTimer = 0f;
+                if (targetFireplace != null) {
+                    targetFireplace.foodReady();
+                    eatingTimer = 0f;
+                    v.setState(VillagerState.EATING);
+                } else {
+                    fireplaceMode = FireplaceMode.NONE;
+                    v.setState(VillagerState.IDLE);
+                }
+            }
+            return;
+        }
+
+        // Normal job work
         if (workTimer >= WORK_DURATION) {
             workTimer = 0f;
             postWorkWanders = 2 + rng.nextInt(3); // wander 2–4 times before going back
@@ -496,6 +597,12 @@ public class VillagerAI {
     }
 
     private void updateSleeping(Villager v, float tpf) {
+        // Emergency wake-up if critically hungry
+        if (v.getAgeStage() == AgeStage.ADULT && v.getHunger() < HUNGER_THRESHOLD * 0.5f) {
+            workTimer = 0f;
+            v.setState(VillagerState.IDLE);
+            return;
+        }
         // Stay asleep while night; wake when day returns
         if (!isNightFn.get()) {
             workTimer = 0f;
@@ -844,6 +951,85 @@ public class VillagerAI {
             }
         }
         return null; // all neighbours blocked — caller falls back to forest tile itself
+    }
+
+    // ── Fireplace helpers ─────────────────────────────────────────────────────
+
+    private void updateEating(Villager v, float tpf) {
+        eatingTimer += tpf;
+        if (eatingTimer >= EATING_DURATION) {
+            eatingTimer = 0f;
+            v.setHunger(100f); // fully fed
+            if (targetFireplace != null) {
+                targetFireplace.foodTaken(); // returns fire to LIT, releases claim
+                targetFireplace = null;
+            }
+            fireplaceMode = FireplaceMode.NONE;
+            v.setState(VillagerState.IDLE);
+        }
+    }
+
+    private void handleFireplaceArrival(Villager v) {
+        if (targetFireplace == null) { v.setState(VillagerState.IDLE); return; }
+        switch (targetFireplace.getFireState()) {
+            case UNLIT -> {
+                targetFireplace.startLighting();
+                fireplaceMode = FireplaceMode.LIGHTING;
+                workTimer = 0f;
+                v.setState(VillagerState.WORKING);
+            }
+            case LIGHTING -> {
+                // Another villager is lighting it — release and retry later
+                targetFireplace.release(v);
+                targetFireplace = null;
+                v.setState(VillagerState.IDLE);
+            }
+            case LIT -> startCookingAtFireplace(v);
+            case COOKING -> {
+                // Food is cooking — release and wait; will re-check next idle cycle
+                targetFireplace.release(v);
+                targetFireplace = null;
+                v.setState(VillagerState.IDLE);
+            }
+            case FOOD_READY -> {
+                // Food is ready — eat immediately
+                eatingTimer = 0f;
+                v.setState(VillagerState.EATING);
+            }
+        }
+    }
+
+    private void startCookingAtFireplace(Villager v) {
+        if (targetFireplace == null) { v.setState(VillagerState.IDLE); return; }
+        if (resources.getFood() <= 0) {
+            // No food to cook — release and go idle; hunger keeps draining
+            targetFireplace.release(v);
+            targetFireplace = null;
+            fireplaceMode = FireplaceMode.NONE;
+            v.setState(VillagerState.IDLE);
+            return;
+        }
+        resources.spend(0, 0, 1); // consume one food unit from global stock
+        targetFireplace.startCooking();
+        fireplaceMode = FireplaceMode.COOKING;
+        workTimer = 0f;
+        v.setState(VillagerState.WORKING);
+    }
+
+    /** Returns the nearest constructed, unclaimed (or already claimed by v) Fireplace. */
+    private Fireplace findNearestFireplace(Villager v) {
+        Fireplace best = null;
+        float bestDistSq = Float.MAX_VALUE;
+        for (Building b : world.getBuildings()) {
+            if (!(b instanceof Fireplace fp)) continue;
+            if (!fp.isConstructed()) continue;
+            if (fp.isClaimed() && fp.getUser() != v) continue;
+            float dx = b.getTileX() - v.getPosX();
+            float dz = b.getTileZ() - v.getPosZ();
+            float dSq = dx * dx + dz * dz;
+            if (dSq < bestDistSq) { bestDistSq = dSq; best = fp; }
+        }
+        return best;
     }
 
     /** Finds the nearest FOREST tile within 50 tiles (Manhattan distance). */

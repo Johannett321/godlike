@@ -59,6 +59,10 @@ public class SoundManager {
     private Thread rainThread;
     private final AtomicBoolean rainRunning = new AtomicBoolean(false);
 
+    // Fire crackle loop
+    private Thread fireThread;
+    private final AtomicBoolean fireRunning = new AtomicBoolean(false);
+
     // Brush sound throttle + variant cycling
     private long lastBrushSoundMs = 0;
     private static final long BRUSH_INTERVAL_MS = 140;
@@ -184,11 +188,26 @@ public class SoundManager {
         if (rainThread != null) rainThread.interrupt();
     }
 
+    /** Start looping fireplace crackle. Safe to call when already running. */
+    public void startFireCrackle() {
+        if (fireRunning.getAndSet(true)) return;
+        fireThread = new Thread(this::fireLoop, "godlike-fire");
+        fireThread.setDaemon(true);
+        fireThread.start();
+    }
+
+    /** Stop the fire crackle loop. */
+    public void stopFireCrackle() {
+        fireRunning.set(false);
+        if (fireThread != null) fireThread.interrupt();
+    }
+
     public void setMasterVolume(float v) { masterVolume = Math.max(0, Math.min(1, v)); }
 
     public void shutdown() {
         stopAmbient();
         stopRain();
+        stopFireCrackle();
         sfxPool.shutdownNow();
     }
 
@@ -283,6 +302,74 @@ public class SoundManager {
             line.close();
         } catch (Exception e) {
             // Thread interrupted — expected on stopRain()
+        }
+    }
+
+    // ── Fire crackle loop ─────────────────────────────────────────────────────
+
+    /**
+     * Procedural fire crackle: continuous warm noise base with random wood pops.
+     * Layer 1 — brown noise (integrated white + LPF): persistent crackle base.
+     * Layer 2 — random pop impulses: individual log snaps, ~2 pops/sec.
+     * Layer 3 — mid-freq hiss: hissing sap/air.
+     * Fades in over ~3 s so starting a fireplace feels gradual.
+     */
+    private void fireLoop() {
+        try {
+            SourceDataLine line = openLine();
+            line.start();
+
+            int chunkSamples = 512;
+            byte[] buf = new byte[chunkSamples * 2];
+
+            double brownie   = 0.0;
+            double lpCrackle = 0.0;
+            double lpHiss    = 0.0;
+            double fadeIn    = 0.0;
+            double FADE_RATE = 1.0 / (SAMPLE_RATE * 3.0); // 3-second fade in
+
+            int    MAX_POPS  = 5;
+            double[] popAmp   = new double[MAX_POPS];
+            double[] popDecay = new double[MAX_POPS];
+
+            java.util.Random fr = new java.util.Random(42);
+
+            while (fireRunning.get()) {
+                for (int i = 0; i < chunkSamples; i++) {
+                    fadeIn = Math.min(1.0, fadeIn + FADE_RATE);
+
+                    double white = fr.nextGaussian();
+                    brownie   = brownie   * 0.998 + white * 0.002;
+                    lpCrackle = lpCrackle * 0.960 + brownie * 0.040;
+                    lpHiss    = lpHiss    * 0.600 + white   * 0.400;
+
+                    if (fr.nextDouble() < 0.0025) { // ~2 pops/sec average
+                        int slot = fr.nextInt(MAX_POPS);
+                        popAmp[slot]   = 0.6 + fr.nextDouble() * 0.8;
+                        popDecay[slot] = 0.9990 - fr.nextDouble() * 0.0006;
+                    }
+                    double popSum = 0;
+                    for (int p = 0; p < MAX_POPS; p++) {
+                        if (popAmp[p] > 0.005) {
+                            popSum += popAmp[p] * fr.nextGaussian() * 0.35;
+                            popAmp[p] *= popDecay[p];
+                        }
+                    }
+
+                    double sample = lpCrackle * 2.8 + lpHiss * 0.18 + popSum;
+                    sample = Math.tanh(sample * 0.55) * 0.38 * fadeIn * masterVolume;
+                    sample = Math.max(-1.0, Math.min(1.0, sample));
+
+                    short s = (short)(sample * Short.MAX_VALUE);
+                    buf[i * 2]     = (byte)(s & 0xFF);
+                    buf[i * 2 + 1] = (byte)((s >> 8) & 0xFF);
+                }
+                line.write(buf, 0, buf.length);
+            }
+            line.drain();
+            line.close();
+        } catch (Exception ignored) {
+            // Thread interrupted — expected on stopFireCrackle()
         }
     }
 

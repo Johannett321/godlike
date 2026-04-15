@@ -282,16 +282,20 @@ public class HUD {
             case BELLY_FLOP  -> "Belly flopped!";
             case CARRYING    -> "Carrying animal";
             case MINING      -> "Mining in dungeon";
+            case EATING      -> "Eating";
         };
         String home = v.getHome() != null ? "Yes" : "No home";
         String age  = v.getAgeStage().name().charAt(0)
                     + v.getAgeStage().name().substring(1).toLowerCase();
 
+        String hunger = v.getAgeStage() == com.godlike.entities.AgeStage.CHILD
+                ? "N/A" : String.format("%.0f%%", v.getHunger());
         profileText.setText(
             "  \u25b6 " + v.getName() + "\n" +
             "\n" +
             "  " + age + "  \u00b7  " + job + "\n" +
             "  Happiness:  " + String.format("%.0f%%", v.getHappiness()) + "\n" +
+            "  Hunger:  " + hunger + "\n" +
             "  Home:  " + home + "\n" +
             "  State:  " + state
         );

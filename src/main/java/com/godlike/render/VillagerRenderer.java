@@ -350,6 +350,12 @@ public class VillagerRenderer {
                     if (job == Job.FARMER)    acc.setLocalTranslation( 0.46f, -0.08f, 0.05f + swingArm);
                 }
 
+            } else if (state == VillagerState.EATING) {
+                // Sitting pose: arms bent forward as if holding food up to mouth
+                float eatBob = FastMath.sin(tpf * 3.5f) * 0.02f; // gentle eating rhythm
+                arms[0].setLocalTranslation(-0.40f, 0.08f + eatBob, -0.22f);
+                arms[1].setLocalTranslation( 0.40f, 0.08f + eatBob, -0.22f);
+
             } else {
                 buildAnimMap.remove(v);
                 walkAnimMap.remove(v);

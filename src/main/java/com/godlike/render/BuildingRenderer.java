@@ -4,6 +4,7 @@ import com.godlike.buildings.Building;
 import com.godlike.buildings.BuildingType;
 import com.godlike.buildings.CarpenterWorkshop;
 import com.godlike.buildings.Farm;
+import com.godlike.buildings.Fireplace;
 import com.godlike.buildings.HunterHut;
 import com.godlike.buildings.Paddock;
 import com.godlike.world.WorldMap;
@@ -11,6 +12,7 @@ import com.jme3.asset.AssetManager;
 import com.jme3.effect.ParticleEmitter;
 import com.jme3.effect.ParticleMesh;
 import com.jme3.effect.shapes.EmitterSphereShape;
+import com.jme3.light.PointLight;
 import com.jme3.material.Material;
 import com.jme3.material.RenderState;
 import com.jme3.math.ColorRGBA;
@@ -20,6 +22,8 @@ import com.jme3.scene.Geometry;
 import com.jme3.scene.Node;
 import com.jme3.scene.Spatial;
 import com.jme3.scene.shape.Box;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -42,6 +46,13 @@ public class BuildingRenderer {
 
     /** Optional callback fired when any building finishes construction. */
     private Consumer<Building> onConstructed;
+
+    // ── Fireplace lights ───────────────────────────────────────────────────────
+    /** Live point-light per fireplace; tracked so we can remove them on detach. */
+    private final Map<Fireplace, PointLight> fireLights     = new HashMap<>();
+    /** Base radius per light (before flicker offset). */
+    private final Map<Fireplace, Float>      fireBaseRadius = new HashMap<>();
+    private float flickerTime = 0f;
 
     public void setOnConstructed(Consumer<Building> cb) { this.onConstructed = cb; }
 
@@ -72,8 +83,31 @@ public class BuildingRenderer {
 
     /** Removes a building's 3D node from the scene. */
     public void detach(Building b) {
+        if (b instanceof Fireplace fp) {
+            PointLight light = fireLights.remove(fp);
+            if (light != null) sceneNode.removeLight(light);
+            fireBaseRadius.remove(fp);
+        }
         if (b.getSceneNode() != null) {
             b.getSceneNode().removeFromParent();
+        }
+    }
+
+    /**
+     * Flickers active fireplace point-lights. Call from simpleUpdate() each frame.
+     * Keeps lights out of the sceneNode update loop (which is render-thread-bound).
+     */
+    public void updateFireLights(float tpf) {
+        flickerTime += tpf;
+        for (Map.Entry<Fireplace, PointLight> e : fireLights.entrySet()) {
+            Float base = fireBaseRadius.get(e.getKey());
+            if (base == null || base <= 0f) continue;
+            // Two-frequency flicker — each fireplace uses its id as a phase offset
+            int id = e.getKey().hashCode();
+            float flicker = (float)(
+                Math.sin(flickerTime * 8.1f + id) * 0.7f
+              + Math.sin(flickerTime * 13.4f + id * 0.6f) * 0.35f);
+            e.getValue().setRadius(Math.max(0f, base + flicker));
         }
     }
 
@@ -110,6 +144,8 @@ public class BuildingRenderer {
             attachHunterHut(node);
         } else if (b.getType() == BuildingType.PADDOCK) {
             attachPaddock(node);
+        } else if (b.getType() == BuildingType.FIREPLACE) {
+            attachFireplace(node, (Fireplace) b);
         }
     }
 
@@ -160,6 +196,7 @@ public class BuildingRenderer {
             case CARPENTER_WORKSHOP  -> new ColorRGBA(0.65f, 0.42f, 0.18f, 1f);
             case HUNTER_HUT          -> new ColorRGBA(0.32f, 0.45f, 0.20f, 1f);
             case PADDOCK             -> new ColorRGBA(0.58f, 0.40f, 0.18f, 1f);
+            case FIREPLACE           -> new ColorRGBA(0.55f, 0.22f, 0.04f, 1f);
         };
         ColorRGBA startColor = new ColorRGBA(0.55f, 0.38f, 0.12f, 1f); // raw wood
 
@@ -440,6 +477,164 @@ public class BuildingRenderer {
         node.attachChild(barn);
     }
 
+    private void attachFireplace(Node node, Fireplace fp) {
+        ColorRGBA stoneCol = new ColorRGBA(0.55f, 0.52f, 0.48f, 1f);
+        ColorRGBA logCol   = new ColorRGBA(0.32f, 0.18f, 0.06f, 1f);
+
+        // Stone ring — 4 stones around the pit
+        float[] sx = { 0.38f, -0.38f,  0.00f,  0.00f};
+        float[] sz = { 0.00f,  0.00f,  0.38f, -0.38f};
+        for (int i = 0; i < 4; i++) {
+            Geometry stone = box(0.10f, 0.08f, 0.10f, stoneCol, "stone_" + i);
+            stone.setLocalTranslation(sx[i], 0.08f, sz[i]);
+            node.attachChild(stone);
+        }
+
+        // Two crossed logs
+        Geometry logA = box(0.28f, 0.05f, 0.05f, logCol, "logA");
+        logA.setLocalTranslation(0f, 0.05f, 0f);
+        logA.rotate(0f, 0.45f, 0f);
+        node.attachChild(logA);
+        Geometry logB = box(0.28f, 0.05f, 0.05f, logCol, "logB");
+        logB.setLocalTranslation(0f, 0.05f, 0f);
+        logB.rotate(0f, -0.45f, 0f);
+        node.attachChild(logB);
+
+        // Ember bed — small glowing box sitting under the flames
+        Geometry ember = box(0.14f, 0.025f, 0.14f,
+                new ColorRGBA(0.15f, 0.06f, 0.01f, 1f), "ember");
+        ember.setLocalTranslation(0f, 0.04f, 0f);
+        Material emberMat = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
+        emberMat.setColor("Color", new ColorRGBA(0.15f, 0.06f, 0.01f, 1f));
+        ember.setMaterial(emberMat);
+        node.attachChild(ember);
+
+        // Food indicator cube (hidden until food is cooking/ready)
+        Geometry foodCube = box(0.07f, 0.07f, 0.07f,
+                new ColorRGBA(0.85f, 0.65f, 0.20f, 1f), "food");
+        foodCube.setLocalTranslation(0f, 0.44f, 0f);
+        foodCube.setCullHint(Spatial.CullHint.Always);
+        node.attachChild(foodCube);
+
+        // Seating stones — 3 small flat stones around the fire
+        float[] seatX = { 0.65f, -0.65f,  0.0f};
+        float[] seatZ = {  0.0f,   0.0f, -0.65f};
+        for (int i = 0; i < 3; i++) {
+            Geometry seat = box(0.12f, 0.06f, 0.12f, stoneCol, "seat_" + i);
+            seat.setLocalTranslation(seatX[i], 0.06f, seatZ[i]);
+            node.attachChild(seat);
+        }
+
+        // ── Flame particle emitter ────────────────────────────────────────────
+        Material flameMat = new Material(assetManager, "Common/MatDefs/Misc/Particle.j3md");
+        flameMat.setTexture("Texture",
+                assetManager.loadTexture("Common/Textures/dot.png"));
+        flameMat.getAdditionalRenderState().setDepthWrite(false);
+        // Alpha (not Additive) so stacked particles don't sum past the LightRaysFilter
+        // luminance threshold (0.70) and accidentally create god-ray artefacts.
+        flameMat.getAdditionalRenderState().setBlendMode(RenderState.BlendMode.Alpha);
+
+        ParticleEmitter flames = new ParticleEmitter("flames", ParticleMesh.Type.Triangle, 80);
+        flames.setMaterial(flameMat);
+        // Alpha 0.60 → luma ≈ 0.49 per particle layer, safely below the 0.70 threshold.
+        flames.setStartColor(new ColorRGBA(1.0f, 0.80f, 0.18f, 0.60f)); // warm yellow
+        flames.setEndColor(  new ColorRGBA(0.90f, 0.20f, 0.0f,  0.0f));  // red → transparent
+        flames.setStartSize(0.22f);
+        flames.setEndSize(0.04f);
+        flames.setGravity(0f, -0.5f, 0f);   // slight upward pull (negative = up in jME particles)
+        flames.setLowLife(0.45f);
+        flames.setHighLife(1.10f);
+        flames.getParticleInfluencer().setInitialVelocity(new Vector3f(0f, 1.1f, 0f));
+        flames.getParticleInfluencer().setVelocityVariation(0.65f);
+        flames.setShape(new EmitterSphereShape(Vector3f.ZERO, 0.10f));
+        flames.setShadowMode(RenderQueue.ShadowMode.Off);
+        flames.setParticlesPerSec(0); // off until lit
+        flames.setLocalTranslation(0f, 0.14f, 0f);
+        node.attachChild(flames);
+
+        // Smoke emitter (above the flames, subtle grey wisps)
+        Material smokeMat = new Material(assetManager, "Common/MatDefs/Misc/Particle.j3md");
+        smokeMat.setTexture("Texture",
+                assetManager.loadTexture("Common/Textures/dot.png"));
+        smokeMat.getAdditionalRenderState().setDepthWrite(false);
+        smokeMat.getAdditionalRenderState().setBlendMode(RenderState.BlendMode.Alpha);
+
+        ParticleEmitter smoke = new ParticleEmitter("smoke", ParticleMesh.Type.Triangle, 30);
+        smoke.setMaterial(smokeMat);
+        smoke.setStartColor(new ColorRGBA(0.3f, 0.3f, 0.3f, 0.18f));
+        smoke.setEndColor(  new ColorRGBA(0.5f, 0.5f, 0.5f, 0.0f));
+        smoke.setStartSize(0.12f);
+        smoke.setEndSize(0.40f);
+        smoke.setGravity(0f, -0.2f, 0f);
+        smoke.setLowLife(1.2f);
+        smoke.setHighLife(2.5f);
+        smoke.getParticleInfluencer().setInitialVelocity(new Vector3f(0f, 0.5f, 0f));
+        smoke.getParticleInfluencer().setVelocityVariation(0.45f);
+        smoke.setShape(new EmitterSphereShape(Vector3f.ZERO, 0.05f));
+        smoke.setShadowMode(RenderQueue.ShadowMode.Off);
+        smoke.setParticlesPerSec(0);
+        smoke.setLocalTranslation(0f, 0.55f, 0f);
+        node.attachChild(smoke);
+
+        // ── Point light ───────────────────────────────────────────────────────
+        float wx  = fp.getTileX() - mapSize / 2f;
+        float wz  = fp.getTileZ() - mapSize / 2f;
+        float wy  = terrainRenderer.getHeightAt(wx, wz);
+        PointLight fireLight = new PointLight();
+        fireLight.setColor(new ColorRGBA(1.0f, 0.58f, 0.12f, 1.0f));
+        fireLight.setPosition(new Vector3f(wx, wy + 0.5f, wz));
+        fireLight.setRadius(0f); // off until lit
+        sceneNode.addLight(fireLight);
+        fireLights.put(fp, fireLight);
+        fireBaseRadius.put(fp, 0f);
+
+        // ── State callback ────────────────────────────────────────────────────
+        fp.setOnStateChanged(state -> {
+            switch (state) {
+                case UNLIT -> {
+                    flames.setParticlesPerSec(0);
+                    smoke.setParticlesPerSec(0);
+                    emberMat.setColor("Color", new ColorRGBA(0.15f, 0.06f, 0.01f, 1f));
+                    fireLight.setRadius(0f);
+                    fireBaseRadius.put(fp, 0f);
+                    foodCube.setCullHint(Spatial.CullHint.Always);
+                }
+                case LIGHTING -> {
+                    flames.setParticlesPerSec(6);
+                    smoke.setParticlesPerSec(2);
+                    emberMat.setColor("Color", new ColorRGBA(0.70f, 0.28f, 0.04f, 1f));
+                    fireLight.setRadius(3.5f);
+                    fireBaseRadius.put(fp, 3.5f);
+                    foodCube.setCullHint(Spatial.CullHint.Always);
+                }
+                case LIT -> {
+                    flames.setParticlesPerSec(16);
+                    smoke.setParticlesPerSec(4);
+                    emberMat.setColor("Color", new ColorRGBA(1.0f, 0.50f, 0.06f, 1f));
+                    fireLight.setRadius(6.5f);
+                    fireBaseRadius.put(fp, 6.5f);
+                    foodCube.setCullHint(Spatial.CullHint.Always);
+                }
+                case COOKING -> {
+                    flames.setParticlesPerSec(22);
+                    smoke.setParticlesPerSec(6);
+                    emberMat.setColor("Color", new ColorRGBA(1.0f, 0.65f, 0.10f, 1f));
+                    fireLight.setRadius(7.5f);
+                    fireBaseRadius.put(fp, 7.5f);
+                    foodCube.setCullHint(Spatial.CullHint.Dynamic);
+                }
+                case FOOD_READY -> {
+                    flames.setParticlesPerSec(26);
+                    smoke.setParticlesPerSec(7);
+                    emberMat.setColor("Color", new ColorRGBA(1.0f, 0.80f, 0.20f, 1f));
+                    fireLight.setRadius(8.5f);
+                    fireBaseRadius.put(fp, 8.5f);
+                    foodCube.setCullHint(Spatial.CullHint.Dynamic);
+                }
+            }
+        });
+    }
+
     // ── Ghost preview ─────────────────────────────────────────────────────────
 
     /**
@@ -514,6 +709,13 @@ public class BuildingRenderer {
                 ghostBox(node,  0f, 0.06f,  0f, 0.90f, 0.06f, 0.90f); // floor
                 ghostBox(node,  0f, 0.28f,  0.9f, 0.90f, 0.04f, 0.04f); // fence front
                 ghostBox(node,  0f, 0.28f, -0.9f, 0.90f, 0.04f, 0.04f); // fence back
+            }
+            case FIREPLACE -> {
+                ghostBox(node,  0.38f, 0.08f,  0.00f, 0.10f, 0.08f, 0.10f); // stone E
+                ghostBox(node, -0.38f, 0.08f,  0.00f, 0.10f, 0.08f, 0.10f); // stone W
+                ghostBox(node,  0.00f, 0.08f,  0.38f, 0.10f, 0.08f, 0.10f); // stone N
+                ghostBox(node,  0.00f, 0.08f, -0.38f, 0.10f, 0.08f, 0.10f); // stone S
+                ghostBox(node,  0.00f, 0.10f,  0.00f, 0.28f, 0.05f, 0.05f); // log
             }
         }
     }

@@ -98,6 +98,7 @@ public class Main extends SimpleApplication {
     private NightDarknessFilter nightDarknessFilter;
     private DirectionalLightShadowFilter shadowFilter;
     private com.godlike.render.LightRaysFilter lightRaysFilter;
+    private boolean fireCrackleActive = false;
 
     // ── Active tool ───────────────────────────────────────────────────────────
     private ToolMode currentTool = ToolMode.NONE;
@@ -275,8 +276,7 @@ public class Main extends SimpleApplication {
         // ── Job system ────────────────────────────────────────────────────────
         jobSystem = new JobSystem(world, aiMap);
 
-        // ── Starvation callback ───────────────────────────────────────────────
-        happinessSystem.setOnVillagerStarved(this::killVillager);
+        // ── Starvation: now driven by VillagerAI hunger; callbacks wired in onNewVillager ──
 
         // ── Population system ─────────────────────────────────────────────────
         populationSystem = new PopulationSystem(world, resourceSystem, treeRenderer, this::onNewVillager);
@@ -446,6 +446,36 @@ public class Main extends SimpleApplication {
         populationSystem.update(tpf);
         happinessSystem.update(tpf, world, resourceSystem);
         scoreSystem.update(tpf, world, happinessSystem);
+
+        // Fire crackle: start/stop based on proximity to any active fireplace (≤ 20 world units)
+        if (soundManager != null) {
+            float camX = cam.getLocation().x;
+            float camZ = cam.getLocation().z;
+            float maxDistSq = 20f * 20f;
+            int   half     = world.getSize() / 2;
+            boolean anyFireNearby = false;
+            for (com.godlike.buildings.Building b : world.getBuildings()) {
+                if (b instanceof com.godlike.buildings.Fireplace fp && fp.isConstructed()
+                        && fp.getFireState() != com.godlike.buildings.Fireplace.FireState.UNLIT) {
+                    float dx = (b.getTileX() - half) - camX;
+                    float dz = (b.getTileZ() - half) - camZ;
+                    if (dx * dx + dz * dz <= maxDistSq) {
+                        anyFireNearby = true;
+                        break;
+                    }
+                }
+            }
+            if (anyFireNearby && !fireCrackleActive) {
+                soundManager.startFireCrackle();
+                fireCrackleActive = true;
+            } else if (!anyFireNearby && fireCrackleActive) {
+                soundManager.stopFireCrackle();
+                fireCrackleActive = false;
+            }
+        }
+
+        // Flicker fireplace point-lights
+        if (buildingRenderer != null) buildingRenderer.updateFireLights(tpf);
 
         if (hud != null) hud.update(tpf);
         if (hud != null && hud.getBuildMenu() != null && hud.getBuildMenu().isOpen()) {
@@ -627,6 +657,8 @@ public class Main extends SimpleApplication {
         // configureAI needs skySystem, which isn't ready yet; night/tree are wired after sky init
         ai1.setTreeRenderer(treeRenderer);
         ai2.setTreeRenderer(treeRenderer);
+        wireStarvation(v1, ai1);
+        wireStarvation(v2, ai2);
         aiMap.put(v1, ai1);
         aiMap.put(v2, ai2);
 
@@ -740,6 +772,7 @@ public class Main extends SimpleApplication {
             case BUILD_CARPENTER   -> com.godlike.buildings.BuildingType.CARPENTER_WORKSHOP;
             case BUILD_HUNTER_HUT  -> com.godlike.buildings.BuildingType.HUNTER_HUT;
             case BUILD_PADDOCK     -> com.godlike.buildings.BuildingType.PADDOCK;
+            case BUILD_FIREPLACE   -> com.godlike.buildings.BuildingType.FIREPLACE;
             default -> null;
         };
         boolean valid = tile != null && tile.isBuildable()
@@ -868,6 +901,10 @@ public class Main extends SimpleApplication {
 
     /** Removes a villager from all systems (called on starvation). */
     private void killVillager(Villager v) {
+        // Release any claimed fireplace
+        VillagerAI ai = aiMap.get(v);
+        if (ai != null) ai.clearEatingState(v);
+
         // Remove from building occupant lists and clear their job
         for (Building b : world.getBuildings()) {
             if (b.getOccupants().remove(v) && v.getWorkplace() == b) {
@@ -905,8 +942,14 @@ public class Main extends SimpleApplication {
         });
     }
 
+    /** Wires the starvation callback for a specific villager+AI pair. Must be called after configureAI. */
+    private void wireStarvation(Villager v, VillagerAI ai) {
+        ai.setOnStarved(() -> killVillager(v));
+    }
+
     private void onNewVillager(Villager v, VillagerAI ai) {
         configureAI(ai);
+        wireStarvation(v, ai);
         aiMap.put(v, ai);
         villagerRenderer.attach(v);
         soundManager.onVillagerBorn();
@@ -1001,6 +1044,7 @@ public class Main extends SimpleApplication {
         d.villagerJobOrdinals      = new int[nv];
         d.villagerHomeIndex        = new int[nv];
         d.villagerWorkplaceIndex   = new int[nv];
+        d.villagerHunger           = new float[nv];
         for (int i = 0; i < nv; i++) {
             Villager v = villagers.get(i);
             d.villagerNames[i]            = v.getName();
@@ -1014,6 +1058,18 @@ public class Main extends SimpleApplication {
                     ? buildings.indexOf(v.getHome()) : -1;
             d.villagerWorkplaceIndex[i]   = v.getWorkplace() != null
                     ? buildings.indexOf(v.getWorkplace()) : -1;
+            d.villagerHunger[i]           = v.getHunger();
+        }
+
+        // Fireplace fire states
+        d.fireplaceFireState = new int[nb];
+        for (int i = 0; i < nb; i++) {
+            Building b = buildings.get(i);
+            if (b instanceof com.godlike.buildings.Fireplace fp) {
+                d.fireplaceFireState[i] = fp.getFireState().ordinal();
+            } else {
+                d.fireplaceFireState[i] = -1;
+            }
         }
         return d;
     }
@@ -1069,6 +1125,13 @@ public class Main extends SimpleApplication {
                 }
                 case HUNTER_HUT          -> new com.godlike.buildings.HunterHut(d.buildingTileX[i], d.buildingTileZ[i]);
                 case PADDOCK             -> new com.godlike.buildings.Paddock(d.buildingTileX[i], d.buildingTileZ[i]);
+                case FIREPLACE           -> {
+                    com.godlike.buildings.Fireplace fp = new com.godlike.buildings.Fireplace(d.buildingTileX[i], d.buildingTileZ[i]);
+                    if (d.fireplaceFireState != null && d.fireplaceFireState[i] >= 0) {
+                        fp.restoreFireState(com.godlike.buildings.Fireplace.FireState.values()[d.fireplaceFireState[i]]);
+                    }
+                    yield fp;
+                }
             };
             // Restore construction state before attaching (so renderer shows right visual)
             if (d.buildingConstructed != null) {
@@ -1092,6 +1155,7 @@ public class Main extends SimpleApplication {
             v.setAgeTimer(d.villagerAgeTimer[i]);
             v.setHappiness(d.villagerHappiness[i]);
             v.setJob(jobs[d.villagerJobOrdinals[i]]);
+            if (d.villagerHunger != null) v.setHunger(d.villagerHunger[i]);
             world.addVillager(v);
             villagers.add(v);
         }
@@ -1116,6 +1180,7 @@ public class Main extends SimpleApplication {
             villagerRenderer.attach(v);
             VillagerAI ai = new VillagerAI(world, resourceSystem, v.getId() * 7919L);
             configureAI(ai);
+            wireStarvation(v, ai);
             aiMap.put(v, ai);
         }
     }
@@ -1126,6 +1191,8 @@ public class Main extends SimpleApplication {
             setTool(ToolMode.NONE);
             pauseMenu.show();
             soundManager.stopAmbient();
+            soundManager.stopFireCrackle();
+            fireCrackleActive = false;
         } else {
             pauseMenu.hide();
             soundManager.startAmbient();
@@ -1145,6 +1212,7 @@ public class Main extends SimpleApplication {
                 case BUILD_CARPENTER   -> com.godlike.buildings.BuildingType.CARPENTER_WORKSHOP;
                 case BUILD_HUNTER_HUT  -> com.godlike.buildings.BuildingType.HUNTER_HUT;
                 case BUILD_PADDOCK     -> com.godlike.buildings.BuildingType.PADDOCK;
+                case BUILD_FIREPLACE   -> com.godlike.buildings.BuildingType.FIREPLACE;
                 default -> null;
             };
             if (ghostType != null) buildingRenderer.showGhost(ghostType);
@@ -1161,6 +1229,7 @@ public class Main extends SimpleApplication {
                 case BUILD_CARPENTER   -> "Place: Carpenter Workshop (400\u2605)  —  click to place  |  ESC to cancel";
                 case BUILD_HUNTER_HUT  -> "Place: Hunter's Hut (5000\u2605)  —  click to place  |  ESC to cancel";
                 case BUILD_PADDOCK     -> "Place: Paddock (20000\u2605)  —  click to place  |  ESC to cancel";
+                case BUILD_FIREPLACE   -> "Place: Fireplace (150\u2605)  —  click to place  |  ESC to cancel";
                 case DEMOLISH          -> "Demolish  —  click a building to remove it  |  ESC to cancel  [X]";
                 case NONE              -> "";
             };

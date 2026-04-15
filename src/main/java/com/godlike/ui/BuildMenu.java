@@ -44,6 +44,7 @@ public class BuildMenu {
         new ColorRGBA(0.48f, 0.30f, 0.08f, 0.90f), // carpenter — pine amber
         new ColorRGBA(0.18f, 0.28f, 0.08f, 0.90f), // hunter hut — dark forest
         new ColorRGBA(0.30f, 0.20f, 0.08f, 0.90f), // paddock — earthy brown
+        new ColorRGBA(0.55f, 0.22f, 0.04f, 0.90f), // fireplace — warm ember
     };
 
     private final AssetManager assetManager;
@@ -257,6 +258,7 @@ public class BuildMenu {
             case CARPENTER_WORKSHOP  -> ToolMode.BUILD_CARPENTER;
             case HUNTER_HUT          -> ToolMode.BUILD_HUNTER_HUT;
             case PADDOCK             -> ToolMode.BUILD_PADDOCK;
+            case FIREPLACE           -> ToolMode.BUILD_FIREPLACE;
         };
         toolSetter.accept(mode);
     }

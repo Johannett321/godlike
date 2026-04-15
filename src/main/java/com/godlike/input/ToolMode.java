@@ -10,5 +10,6 @@ public enum ToolMode {
     BUILD_CARPENTER,
     BUILD_HUNTER_HUT,
     BUILD_PADDOCK,
+    BUILD_FIREPLACE,
     DEMOLISH
 }

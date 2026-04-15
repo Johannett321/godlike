@@ -47,4 +47,8 @@ public class SaveData implements Serializable {
     public int[]     villagerHomeIndex;
     /** Index into buildings array; -1 = no workplace. */
     public int[]     villagerWorkplaceIndex;
+    /** Per-villager hunger level (0–100). Null-safe on load — old saves default to 80. */
+    public float[]   villagerHunger;
+    /** FireState.ordinal() for each FIREPLACE building (same index as buildingTypeOrdinals). -1 if not a fireplace. */
+    public int[]     fireplaceFireState;
 }

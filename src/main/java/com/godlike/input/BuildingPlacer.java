@@ -74,7 +74,8 @@ public class BuildingPlacer implements ActionListener {
         ToolMode m = toolSupplier.get();
         return m == ToolMode.BUILD_HOUSE || m == ToolMode.BUILD_FARM
                 || m == ToolMode.BUILD_STONECUTTER || m == ToolMode.BUILD_CARPENTER
-                || m == ToolMode.BUILD_HUNTER_HUT  || m == ToolMode.BUILD_PADDOCK;
+                || m == ToolMode.BUILD_HUNTER_HUT  || m == ToolMode.BUILD_PADDOCK
+                || m == ToolMode.BUILD_FIREPLACE;
     }
 
     /** Called by Main when the user left-clicks while a BUILD_* tool is active. */
@@ -87,6 +88,7 @@ public class BuildingPlacer implements ActionListener {
             case BUILD_CARPENTER   -> BuildingType.CARPENTER_WORKSHOP;
             case BUILD_HUNTER_HUT  -> BuildingType.HUNTER_HUT;
             case BUILD_PADDOCK     -> BuildingType.PADDOCK;
+            case BUILD_FIREPLACE   -> BuildingType.FIREPLACE;
             default -> null;
         };
         if (type != null) tryPlace(type);
@@ -138,6 +140,7 @@ public class BuildingPlacer implements ActionListener {
             case CARPENTER_WORKSHOP   -> new CarpenterWorkshop(tileX, tileZ);
             case HUNTER_HUT           -> new HunterHut(tileX, tileZ);
             case PADDOCK              -> new Paddock(tileX, tileZ);
+            case FIREPLACE            -> new com.godlike.buildings.Fireplace(tileX, tileZ);
         };
 
         world.addBuilding(b);
