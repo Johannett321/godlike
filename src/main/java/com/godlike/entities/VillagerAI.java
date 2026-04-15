@@ -44,6 +44,13 @@ public class VillagerAI {
     // ── Carpenter gather target ────────────────────────────────────────────────
     private int gatherTargetX = 0, gatherTargetZ = 0; // the forest tile being chopped
 
+    // ── Chop impact callback (fires at peak downswing each cycle) ─────────────
+    private static final float CHOP_CYCLE_PERIOD = 0.80f; // seconds per chop cycle
+    private static final float CHOP_IMPACT_PHASE = 0.30f; // fraction into cycle when axe hits
+    private float chopCycleTimer = 0f;
+    private boolean chopImpactFired = false;
+    private java.util.function.BiConsumer<Integer, Integer> onChopImpact; // (tileX, tileZ)
+
     // ── Hunter AI state ────────────────────────────────────────────────────────
     private static final float AIM_DURATION        = 2.0f;
     private static final float HIT_CHANCE          = 0.30f;
@@ -86,6 +93,8 @@ public class VillagerAI {
     public void setOnAnimalKilled(java.util.function.Consumer<Animal> cb) { this.onAnimalKilled = cb; }
     public void setOnStoneDeposited(Runnable cb) { this.onStoneDeposited = cb; }
     public void setOnBellyFlop(Runnable cb)     { this.onBellyFlop = cb; }
+    /** Fires at the peak downswing of each axe chop (tileX, tileZ of the target tree). */
+    public void setOnChopImpact(java.util.function.BiConsumer<Integer, Integer> cb) { this.onChopImpact = cb; }
     /** Called when the target construction site is demolished externally. */
     public void clearConstructionSite() { constructionSite = null; }
 
@@ -318,6 +327,8 @@ public class VillagerAI {
                 // Arrived at (or near) a forest tile — start gathering
                 v.setState(VillagerState.GATHERING);
                 workTimer = 0f;
+                chopCycleTimer = 0f;
+                chopImpactFired = false;
             }
             return;
         }
@@ -432,9 +443,23 @@ public class VillagerAI {
         if (fdx * fdx + fdz * fdz > 0.01f) {
             v.setFacingAngle(com.jme3.math.FastMath.atan2(fdx, fdz));
         }
+        // Chop cycle timer — fires onChopImpact once per cycle at CHOP_IMPACT_PHASE
+        chopCycleTimer += tpf;
+        if (chopCycleTimer >= CHOP_CYCLE_PERIOD) {
+            chopCycleTimer -= CHOP_CYCLE_PERIOD;
+            chopImpactFired = false; // new cycle — allow impact to fire again
+        }
+        float chopPhase = chopCycleTimer / CHOP_CYCLE_PERIOD; // 0..1
+        if (!chopImpactFired && chopPhase >= CHOP_IMPACT_PHASE) {
+            chopImpactFired = true;
+            if (onChopImpact != null) onChopImpact.accept(gatherTargetX, gatherTargetZ);
+        }
+
         workTimer += tpf;
         if (workTimer >= GATHER_DURATION) {
             workTimer = 0f;
+            chopCycleTimer = 0f;
+            chopImpactFired = false;
             v.clearFacingAngle();
             // Chopping done — fell the tree now (after the gathering period)
             if (treeRenderer != null) {

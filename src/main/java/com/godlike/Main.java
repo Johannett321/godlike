@@ -325,6 +325,17 @@ public class Main extends SimpleApplication {
                 soundManager.onAnimalKilled();
             });
             ai.setOnBellyFlop(      () -> soundManager.onBellyFlop());
+            ai.setOnChopImpact((tileX, tileZ) -> {
+                if (treeRenderer != null) treeRenderer.spawnChopParticles(tileX, tileZ);
+                if (cam != null) {
+                    int half = WorldMap.SIZE / 2;
+                    float wx = tileX - half;
+                    float wz = tileZ - half;
+                    float dx = cam.getLocation().x - wx;
+                    float dz = cam.getLocation().z - wz;
+                    if (dx * dx + dz * dz < CHOP_SOUND_DIST_SQ) soundManager.onAxeChop();
+                }
+            });
         }
         villagerRenderer.setOnFootstep(v -> {
             float mapHalf = world.getSize() / 2f;
@@ -437,7 +448,8 @@ public class Main extends SimpleApplication {
         for (Animal a : world.getAnimals()) {
             animalRenderer.update(a, tpf);
         }
-        playNearbyChoppingSound();
+        // Chop sound is now fired per-impact via VillagerAI.onChopImpact callback
+        // playNearbyChoppingSound(); -- replaced
         playNearbyChildSound();
         playNearbyBuildingSound();
         playNearbyFarmingSound();
@@ -902,6 +914,21 @@ public class Main extends SimpleApplication {
         });
         ai.setOnBellyFlop(() -> {
             if (soundManager != null) soundManager.onBellyFlop();
+        });
+        ai.setOnChopImpact((tileX, tileZ) -> {
+            // Spawn wood-chip particles at the tree
+            if (treeRenderer != null) treeRenderer.spawnChopParticles(tileX, tileZ);
+            // Play chop sound if camera is close enough (distance-gated)
+            if (soundManager != null && cam != null) {
+                int half = WorldMap.SIZE / 2;
+                float wx = tileX - half;
+                float wz = tileZ - half;
+                float dx = cam.getLocation().x - wx;
+                float dz = cam.getLocation().z - wz;
+                if (dx * dx + dz * dz < CHOP_SOUND_DIST_SQ) {
+                    soundManager.onAxeChop();
+                }
+            }
         });
     }
 

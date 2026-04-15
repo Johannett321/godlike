@@ -3,8 +3,12 @@ package com.godlike.render;
 import com.godlike.world.TileType;
 import com.godlike.world.WorldMap;
 import com.jme3.asset.AssetManager;
+import com.jme3.effect.ParticleEmitter;
+import com.jme3.effect.ParticleMesh;
 import com.jme3.material.Material;
+import com.jme3.material.RenderState;
 import com.jme3.math.ColorRGBA;
+import com.jme3.math.Vector3f;
 import com.jme3.scene.Geometry;
 import com.jme3.scene.Node;
 import com.jme3.scene.shape.Box;
@@ -143,6 +147,50 @@ public class TreeRenderer {
                 entry.setValue(newTime);
             }
         }
+    }
+
+    // ── Chop particles ────────────────────────────────────────────────────────
+
+    /**
+     * Spawns a brief burst of wood-chip particles at the given tile's world position.
+     * Called on each axe-chop impact via the VillagerAI onChopImpact callback.
+     */
+    public void spawnChopParticles(int tileX, int tileZ) {
+        int half = world.getSize() / 2;
+        float[] off = treeOffsets.getOrDefault(key(tileX, tileZ), new float[]{0f, 0f});
+        float worldX = tileX - half + off[0];
+        float worldZ = tileZ - half + off[1];
+        float groundY = terrainRenderer.getHeightAt(worldX, worldZ);
+
+        Material mat = new Material(assetManager, "Common/MatDefs/Misc/Particle.j3md");
+        mat.setTexture("Texture", assetManager.loadTexture("Common/Textures/dot.png"));
+        mat.getAdditionalRenderState().setBlendMode(RenderState.BlendMode.Alpha);
+        mat.getAdditionalRenderState().setDepthWrite(false);
+
+        ParticleEmitter emitter = new ParticleEmitter("chopBurst", ParticleMesh.Type.Triangle, 20);
+        emitter.setMaterial(mat);
+        emitter.setStartColor(new ColorRGBA(0.55f, 0.35f, 0.15f, 1.0f)); // warm wood brown
+        emitter.setEndColor(  new ColorRGBA(0.30f, 0.20f, 0.05f, 0.0f)); // dark, fully transparent
+        emitter.setStartSize(0.10f);
+        emitter.setEndSize(0.04f);
+        emitter.setGravity(0f, 6f, 0f);   // chips fall quickly
+        emitter.setLowLife(0.4f);
+        emitter.setHighLife(0.8f);
+        emitter.getParticleInfluencer().setInitialVelocity(new Vector3f(0f, 3.5f, 0f));
+        emitter.getParticleInfluencer().setVelocityVariation(1.0f); // wide random spread
+        emitter.setNumParticles(20);
+        emitter.setParticlesPerSec(0); // burst only, no continuous emission
+        emitter.setLocalTranslation(worldX, groundY + 0.6f, worldZ); // at trunk height
+
+        parentNode.attachChild(emitter);
+        emitter.emitAllParticles(); // fire burst immediately
+
+        // Detach after all particles are dead (max lifetime + small buffer)
+        new java.util.Timer(true).schedule(new java.util.TimerTask() {
+            @Override public void run() {
+                emitter.removeFromParent();
+            }
+        }, 1000); // 0.8s max life + 0.2s buffer
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
