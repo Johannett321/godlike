@@ -97,6 +97,7 @@ public class Main extends SimpleApplication {
     // ── Post-processing ───────────────────────────────────────────────────────
     private NightDarknessFilter nightDarknessFilter;
     private DirectionalLightShadowFilter shadowFilter;
+    private com.godlike.render.LightRaysFilter lightRaysFilter;
 
     // ── Active tool ───────────────────────────────────────────────────────────
     private ToolMode currentTool = ToolMode.NONE;
@@ -402,6 +403,7 @@ public class Main extends SimpleApplication {
         if (paused) return;
         skySystem.update(tpf);
         updateNightFilter();
+        updateLightRays();
         float sunB = skySystem.getSunBrightness();
         terrainRenderer.setSunDirection(sunLight.getDirection(), sunB);
         waterRenderer.update(tpf, sunLight.getDirection(), sunB);
@@ -515,6 +517,10 @@ public class Main extends SimpleApplication {
         shadowFilter.setShadowIntensity(0.55f);
         fpp.addFilter(shadowFilter);
 
+        // God rays / light shafts from the sun
+        lightRaysFilter = new com.godlike.render.LightRaysFilter(1.0f);
+        fpp.addFilter(lightRaysFilter);
+
         // Night darkness filter + torch glow
         nightDarknessFilter = new NightDarknessFilter();
         fpp.addFilter(nightDarknessFilter);
@@ -568,6 +574,29 @@ public class Main extends SimpleApplication {
         }
 
         nightDarknessFilter.setLights(lightData, count);
+    }
+
+    private void updateLightRays() {
+        if (lightRaysFilter == null) return;
+
+        com.jme3.math.Vector3f sunWorld = skySystem.getSunWorldPosition();
+        com.jme3.math.Vector3f screen   = cam.getScreenCoordinates(sunWorld);
+
+        // Only show rays when the sun is in front of the camera
+        if (screen.z <= 0f || screen.z >= 1f) {
+            lightRaysFilter.update(0.5f, 0.5f, 0f);
+            return;
+        }
+
+        float u = screen.x / cam.getWidth();
+        float v = screen.y / cam.getHeight();
+
+        // Fade rays when sun is near the screen edge (avoid harsh clipping)
+        float edgeDist = Math.min(Math.min(u, 1f - u), Math.min(v, 1f - v));
+        float edgeFade = com.jme3.math.FastMath.clamp(edgeDist / 0.12f, 0f, 1f);
+
+        float brightness = skySystem.getSunBrightness() * edgeFade;
+        lightRaysFilter.update(u, v, brightness);
     }
 
     private void spawnStartVillagers() {

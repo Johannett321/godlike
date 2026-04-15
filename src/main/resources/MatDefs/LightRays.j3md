@@ -1,0 +1,17 @@
+MaterialDef LightRays {
+
+    MaterialParameters {
+        Texture2D Texture
+        Int NumSamples
+        Int NumSamplesDepth
+        Texture2D DepthTexture
+        Vector2 SunScreenPos : 0.5 0.5
+        Float SunBrightness  : 1.0
+        Float Intensity      : 1.0
+    }
+
+    Technique {
+        VertexShader   GLSL150: Shaders/LightRays.vert
+        FragmentShader GLSL150: Shaders/LightRays.frag
+    }
+}

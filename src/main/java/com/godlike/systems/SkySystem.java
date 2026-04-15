@@ -469,4 +469,7 @@ public class SkySystem {
                                            || weather == WeatherState.THUNDERSTORM; }
     public float getDayTime()        { return dayTime; }
     public float getSunBrightness()  { return sunBrightness; }
+    public com.jme3.math.Vector3f getSunWorldPosition() {
+        return sunGeo.getWorldTranslation();
+    }
 }
