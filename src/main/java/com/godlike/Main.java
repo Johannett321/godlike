@@ -16,6 +16,7 @@ import com.godlike.input.TerrainBrush;
 import com.godlike.input.ToolMode;
 import com.godlike.render.AnimalRenderer;
 import com.godlike.render.BuildingRenderer;
+import com.godlike.render.DecorationRenderer;
 import com.godlike.render.DungeonRenderer;
 import com.godlike.render.NightDarknessFilter;
 import com.godlike.render.TerrainRenderer;
@@ -73,6 +74,7 @@ public class Main extends SimpleApplication {
     private BuildingRenderer buildingRenderer;
     private VillagerRenderer villagerRenderer;
     private TreeRenderer treeRenderer;
+    private DecorationRenderer decorationRenderer;
     private AnimalRenderer animalRenderer;
     private DungeonRenderer dungeonRenderer;
 
@@ -224,6 +226,9 @@ public class Main extends SimpleApplication {
         // ── Trees ─────────────────────────────────────────────────────────────
         treeRenderer = new TreeRenderer(assetManager, rootNode, terrainRenderer, world);
         treeRenderer.buildTrees();
+
+        decorationRenderer = new DecorationRenderer(assetManager, rootNode, terrainRenderer, world);
+        decorationRenderer.buildDecorations();
 
         // ── Dungeon entrances ─────────────────────────────────────────────────
         dungeonRenderer = new DungeonRenderer(assetManager, rootNode, terrainRenderer, world);
@@ -1121,6 +1126,9 @@ public class Main extends SimpleApplication {
             }
         }
         terrainRenderer.rebuildHeights();
+
+        decorationRenderer = new DecorationRenderer(assetManager, rootNode, terrainRenderer, world);
+        decorationRenderer.buildDecorations();
 
         // 4. Restore resources & score
         resourceSystem.restore(d.wood, d.stone, d.food);
