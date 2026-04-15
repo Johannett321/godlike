@@ -82,6 +82,16 @@ public class TerrainRenderer {
 
     public TerrainQuad getTerrain() { return terrain; }
 
+    /**
+     * Applies a river-mask texture to the terrain shader. Each pixel's red channel
+     * is 1.0 on river tiles and 0.0 elsewhere; the shader blends those tiles to blue.
+     */
+    public void setRiverMask(com.jme3.texture.Texture2D mask) {
+        if (terrainMat != null) {
+            terrainMat.setTexture("RiverMask", mask);
+        }
+    }
+
     public void setSunDirection(Vector3f dir, float brightness) {
         if (terrainMat != null) {
             // SunDir in shader = direction FROM scene toward sun (negate the light direction)

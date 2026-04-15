@@ -1,6 +1,7 @@
 package com.godlike.world;
 
 import com.godlike.buildings.Building;
+import com.godlike.entities.Animal;
 import com.godlike.entities.Villager;
 
 import java.util.ArrayList;
@@ -14,8 +15,10 @@ public class WorldMap {
     private final Tile[][] tiles = new Tile[SIZE][SIZE];
     private final float[][] heightMap = new float[SIZE][SIZE]; // raw 0-1 values
 
-    private final List<Building> buildings = new ArrayList<>();
-    private final List<Villager> villagers = new ArrayList<>();
+    private final List<Building> buildings  = new ArrayList<>();
+    private final List<Villager> villagers  = new ArrayList<>();
+    private final List<Animal>   animals    = new ArrayList<>();
+    private final List<int[]>    riverTiles = new ArrayList<>(); // [tileX, tileZ] pairs
 
     public WorldMap(long seed) {
         TerrainGenerator gen = new TerrainGenerator(seed);
@@ -35,6 +38,101 @@ public class WorldMap {
 
                 tiles[x][z] = new Tile(x, z, h, type);
             }
+        }
+
+        carveRivers(new Random(seed + 777), 4);
+        placeDungeons(new Random(seed + 333), 5);
+    }
+
+    /**
+     * Traces river paths from highland/rocky areas down to the coast.
+     * Heights are NOT modified — rivers are purely visual overlays rendered
+     * by RiverRenderer. Tile type is set to SHALLOW_WATER so villagers swim.
+     */
+    private void carveRivers(Random rng, int count) {
+        int[] dx = {1, -1, 0, 0};
+        int[] dz = {0, 0, 1, -1};
+
+        for (int r = 0; r < count; r++) {
+            // Pick any ROCK or HIGHLAND tile as the river's source
+            int startX = -1, startZ = -1;
+            for (int attempt = 0; attempt < 500; attempt++) {
+                int tx = 5 + rng.nextInt(SIZE - 10);
+                int tz = 5 + rng.nextInt(SIZE - 10);
+                TileType t = tiles[tx][tz].type;
+                if (t == TileType.ROCK || t == TileType.HIGHLAND) {
+                    startX = tx;
+                    startZ = tz;
+                    break;
+                }
+            }
+            if (startX < 0) continue;
+
+            int cx = startX, cz = startZ;
+            for (int step = 0; step < 120; step++) {
+                if (cx < 1 || cx >= SIZE - 1 || cz < 1 || cz >= SIZE - 1) break;
+                if (tiles[cx][cz].isWater()) break;
+
+                // Mark tile as river — does NOT change height, only type + visual list
+                if (tiles[cx][cz].type != TileType.DUNGEON) {
+                    tiles[cx][cz].type = TileType.SHALLOW_WATER;
+                    riverTiles.add(new int[]{cx, cz});
+                }
+
+                // Widen: also mark one random adjacent tile
+                int nx2 = cx + dx[rng.nextInt(4)];
+                int nz2 = cz + dz[rng.nextInt(4)];
+                if (nx2 >= 1 && nx2 < SIZE - 1 && nz2 >= 1 && nz2 < SIZE - 1
+                        && !tiles[nx2][nz2].isWater() && tiles[nx2][nz2].type != TileType.DUNGEON) {
+                    tiles[nx2][nz2].type = TileType.SHALLOW_WATER;
+                    riverTiles.add(new int[]{nx2, nz2});
+                }
+
+                // Flow toward the lowest neighbour with slight random wandering
+                int bestX = -1, bestZ = -1;
+                float bestH = Float.MAX_VALUE;
+                for (int d = 0; d < 4; d++) {
+                    int nx = cx + dx[d], nz = cz + dz[d];
+                    if (nx < 0 || nx >= SIZE || nz < 0 || nz >= SIZE) continue;
+                    float score = heightMap[nx][nz] + rng.nextFloat() * 0.04f;
+                    if (score < bestH) {
+                        bestH = score;
+                        bestX = nx;
+                        bestZ = nz;
+                    }
+                }
+                if (bestX < 0) break;
+                cx = bestX;
+                cz = bestZ;
+            }
+        }
+    }
+
+    /**
+     * Places dungeon entrances on ROCK or HIGHLAND tiles spread across the map.
+     * Dungeons are walkable points where stonecutters go to mine stone.
+     */
+    private void placeDungeons(Random rng, int count) {
+        List<int[]> placed = new ArrayList<>();
+        for (int attempt = 0; attempt < 800 && placed.size() < count; attempt++) {
+            int tx = 5 + rng.nextInt(SIZE - 10);
+            int tz = 5 + rng.nextInt(SIZE - 10);
+            // Accept ROCK or HIGHLAND — these are the elevated inner island tiles
+            TileType t = tiles[tx][tz].type;
+            if (t != TileType.ROCK && t != TileType.HIGHLAND) continue;
+
+            // Keep dungeons spread out — at least 15 tiles apart from each other
+            boolean tooClose = false;
+            for (int[] p : placed) {
+                if (Math.abs(p[0] - tx) + Math.abs(p[1] - tz) < 15) {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (tooClose) continue;
+
+            tiles[tx][tz].type = TileType.DUNGEON;
+            placed.add(new int[]{tx, tz});
         }
     }
 
@@ -82,7 +180,8 @@ public class WorldMap {
         if (t != null) t.building = null;
     }
 
-    public List<Building> getBuildings() { return buildings; }
+    public List<Building> getBuildings()  { return buildings; }
+    public List<int[]>   getRiverTiles() { return riverTiles; }
 
     // ── Villagers ─────────────────────────────────────────────────────────────
 
@@ -128,4 +227,13 @@ public class WorldMap {
     public void clearAllVillagers() {
         villagers.clear();
     }
+
+    // ── Animals ───────────────────────────────────────────────────────────────
+
+    public void addAnimal(Animal a)    { animals.add(a); }
+    public void removeAnimal(Animal a) { animals.remove(a); }
+    public List<Animal> getAnimals()   { return animals; }
+
+    /** Removes all animals. */
+    public void clearAllAnimals() { animals.clear(); }
 }

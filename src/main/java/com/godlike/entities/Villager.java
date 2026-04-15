@@ -44,6 +44,17 @@ public class Villager {
     private boolean swimming = false;
     private float speedMult = 1.0f;
 
+    // Movement direction (updated by stepAlongPath — used by drag animation)
+    private float dirX = 0f, dirZ = 1f;
+
+    // Facing override: Float.NaN = derive from movement; any other value = use this angle (radians, Y-axis)
+    private float facingAngle = Float.NaN;
+
+    // Arrow fire event: VillagerAI sets these; VillagerRenderer creates the geometry
+    private boolean arrowPending = false;
+    private float   arrowTargetX, arrowTargetZ;
+    private boolean arrowHit = false;
+
     private Node sceneNode;
 
     // Pathfinding
@@ -91,6 +102,19 @@ public class Villager {
     public boolean isSwimming()                  { return swimming; }
     public void setSwimming(boolean s)           { swimming = s; }
     public void setSpeedMult(float m)            { speedMult = m; }
+    public float getDirX()                       { return dirX; }
+    public float getDirZ()                       { return dirZ; }
+    public boolean isArrowPending()              { return arrowPending; }
+    public void fireArrow(float tx, float tz, boolean hit) {
+        arrowPending = true; arrowTargetX = tx; arrowTargetZ = tz; arrowHit = hit;
+    }
+    public void consumeArrow()                   { arrowPending = false; }
+    public float getArrowTargetX()               { return arrowTargetX; }
+    public float getArrowTargetZ()               { return arrowTargetZ; }
+    public boolean isArrowHit()                  { return arrowHit; }
+    public float getFacingAngle()                { return facingAngle; }
+    public void setFacingAngle(float a)          { facingAngle = a; }
+    public void clearFacingAngle()               { facingAngle = Float.NaN; }
 
     // ── Path & Movement ───────────────────────────────────────────────────────
 
@@ -117,6 +141,11 @@ public class Villager {
         float dz = targetZ - posZ;
         float dist = (float) Math.sqrt(dx * dx + dz * dz);
         float step = MOVE_SPEED * speedMult * tpf;
+
+        if (dist > 0.001f) {
+            dirX = dx / dist;
+            dirZ = dz / dist;
+        }
 
         if (dist <= step) {
             posX = targetX;

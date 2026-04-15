@@ -40,6 +40,16 @@ public class SoundManager {
     private final byte[] sfxFarming;
     private final byte[] sfxWoodDeposit;
     private final byte[] sfxFootstep;
+    private final byte[] sfxThunder;
+    private final byte[] sfxPigOink;
+    private final byte[] sfxSheepBaa;
+    private final byte[] sfxCowMoo;
+    private final byte[] sfxChickenCluck;
+    private final byte[] sfxBowShot;
+    private final byte[] sfxAnimalKilled;
+    private final byte[] sfxBellyFlop;
+    private final byte[] sfxStoneDeposit;
+    private final byte[] sfxBuildingConstructed;
 
     // Ambient music
     private Thread ambientThread;
@@ -90,6 +100,16 @@ public class SoundManager {
         sfxFarming        = genFarming();
         sfxWoodDeposit    = genWoodDeposit();
         sfxFootstep       = genFootstep();
+        sfxThunder        = genThunder();
+        sfxPigOink        = genPigOink();
+        sfxSheepBaa       = genSheepBaa();
+        sfxCowMoo         = genCowMoo();
+        sfxChickenCluck   = genChickenCluck();
+        sfxBowShot        = genBowShot();
+        sfxAnimalKilled   = genAnimalKilled();
+        sfxBellyFlop      = genBellyFlop();
+        sfxStoneDeposit       = genStoneDeposit();
+        sfxBuildingConstructed = genBuildingConstructed();
     }
 
     // ── Public API ────────────────────────────────────────────────────────────
@@ -133,6 +153,16 @@ public class SoundManager {
     public void onDemolish()         { playSfx(sfxDemolish,       0.75f); }
     public void onFarming()          { playSfx(sfxFarming,         0.40f); }
     public void onWoodDeposit()      { playSfx(sfxWoodDeposit,     0.60f); }
+    public void onThunder()          { playSfx(sfxThunder,          0.90f); }
+    public void onPigSound()         { playSfx(sfxPigOink,          0.55f); }
+    public void onSheepSound()       { playSfx(sfxSheepBaa,         0.55f); }
+    public void onCowSound()         { playSfx(sfxCowMoo,           0.60f); }
+    public void onChickenSound()     { playSfx(sfxChickenCluck,     0.45f); }
+    public void onBowShot()          { playSfx(sfxBowShot,          0.65f); }
+    public void onAnimalKilled()     { playSfx(sfxAnimalKilled,     0.70f); }
+    public void onBellyFlop()        { playSfx(sfxBellyFlop,        0.60f); }
+    public void onStoneDeposit()         { playSfx(sfxStoneDeposit,         0.65f); }
+    public void onBuildingConstructed()  { playSfx(sfxBuildingConstructed,  0.80f); }
     public void onFootstep() {
         long now = System.currentTimeMillis();
         if (now - lastFootstepMs < FOOTSTEP_INTERVAL_MS) return;
@@ -492,6 +522,30 @@ public class SoundManager {
      * Soft earthy hoe-strike — farmer tending crops.
      * Dull thud of metal meeting soil: low body + gritty noise layer, ~0.18 s.
      */
+    /**
+     * Thunder boom: sharp crack (lightning ionisation) → deep low-frequency rumble
+     * that reverberates and slowly fades over ~2.5 seconds.
+     */
+    private byte[] genThunder() {
+        float dur = 2.5f;
+        float[] lpState = {0f};
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            // Initial sharp crack (first 60 ms)
+            float crack = (t < 0.025f)
+                ? (float)(rng.nextGaussian() * 0.9) * (float) Math.exp(-t * 80f)
+                : 0f;
+            // Deep rumble: multiple low-frequency components with long decay
+            float rumble = (float)(rng.nextGaussian() * 0.55) * (float) Math.exp(-t * 2.2f);
+            // Low-pass the rumble so it sounds deep (simple IIR)
+            lpState[0] = lpState[0] * 0.96f + rumble * 0.04f;
+            // Subtle pitch warble for natural feel
+            float warble = (float) Math.sin(2 * Math.PI * 38f * i * INV_SR)
+                           * (float) Math.exp(-t * 3.5f) * 0.25f;
+            return (crack + lpState[0] + warble) * 0.80f;
+        });
+    }
+
     private byte[] genFarming() {
         float dur = 0.18f;
         return synthesize(dur, (i, n) -> {
@@ -528,6 +582,61 @@ public class SoundManager {
                           * (float) Math.exp(-t * 45f) * 0.25f;
             return (float) Math.tanh((log1 + log2 + knock) * 0.80f);
         });
+    }
+
+    /**
+     * Heavy clack of stone chunks dropped at the stonecutter's hut.
+     * Short sharp transient with a gravel-scatter tail, ~0.22 s.
+     */
+    private byte[] genStoneDeposit() {
+        float dur = 0.22f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            // Hard stone impact — lower fundamental, sharper decay than wood
+            float impact = (float) Math.sin(2 * Math.PI * 90f * i * INV_SR)
+                           * (float) Math.exp(-t * 28f) * 0.70f;
+            // High-frequency click transient
+            float click = (float) Math.sin(2 * Math.PI * 620f * i * INV_SR)
+                          * (float) Math.exp(-t * 60f) * 0.35f;
+            // Gravel scatter noise tail
+            float gravel = (float)(rng.nextGaussian() * 0.18) * (float) Math.exp(-t * 20f);
+            return (float) Math.tanh((impact + click + gravel) * 0.85f);
+        });
+    }
+
+    /**
+     * Triumphant two-note chime — building construction complete.
+     * A bright bell strike (E5) followed by a higher octave (E6) with warm overtones, ~0.9 s.
+     */
+    private byte[] genBuildingConstructed() {
+        float noteDur = 0.38f;
+        float[] freqs = {659f, 1319f}; // E5 then E6
+        float totalDur = noteDur + 0.55f;
+        int total = (int)(SAMPLE_RATE * totalDur);
+        byte[] buf = new byte[total * 2];
+
+        for (int ni = 0; ni < freqs.length; ni++) {
+            int startSample = (int)(SAMPLE_RATE * ni * 0.28f);
+            int len = (int)(SAMPLE_RATE * noteDur);
+            for (int s = 0; s < len && (startSample + s) < total; s++) {
+                float t   = (float) s / (SAMPLE_RATE * noteDur);
+                float env = (float) Math.exp(-t * 5.5f);
+                float v   = (float) Math.sin(2 * Math.PI * freqs[ni] * s * INV_SR) * env * 0.55f;
+                // Second harmonic for bell-like brightness
+                v += (float) Math.sin(2 * Math.PI * freqs[ni] * 2f * s * INV_SR) * env * 0.18f;
+                // Soft noise attack transient
+                if (s < 400) v += (float)(rng.nextGaussian() * 0.15) * (1f - s / 400f);
+
+                int idx = (startSample + s) * 2;
+                int cur = ((buf[idx] & 0xFF) | ((buf[idx + 1] & 0xFF) << 8));
+                if (cur > 32767) cur -= 65536;
+                int sample = (int)(v * 32000f);
+                int mixed  = Math.max(-32768, Math.min(32767, cur + sample));
+                buf[idx]     = (byte)(mixed & 0xFF);
+                buf[idx + 1] = (byte)((mixed >> 8) & 0xFF);
+            }
+        }
+        return buf;
     }
 
     /**
@@ -630,5 +739,109 @@ public class SoundManager {
         SourceDataLine line = AudioSystem.getSourceDataLine(FORMAT);
         line.open(FORMAT, SAMPLE_RATE / 4); // small buffer for low latency
         return line;
+    }
+
+    // ── Animal & hunter sounds ────────────────────────────────────────────────
+
+    /** Pig oink: nasal mid-frequency grunt with quick decay. */
+    private byte[] genPigOink() {
+        float dur = 0.28f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            float env = (float) Math.exp(-t * 12f);
+            // Nasal formant around 350 Hz + 700 Hz
+            float base = (float) Math.sin(2 * Math.PI * 350f * i * INV_SR);
+            float harm = (float) Math.sin(2 * Math.PI * 700f * i * INV_SR) * 0.4f;
+            // Quick frequency drop for "oink" character
+            float drop = (float) Math.sin(2 * Math.PI * (400f - t * 200f) * i * INV_SR) * 0.3f;
+            return (base + harm + drop) * env * 0.7f;
+        });
+    }
+
+    /** Sheep baa: warm tremolo bleat. */
+    private byte[] genSheepBaa() {
+        float dur = 0.55f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            float env = (float)(Math.exp(-t * 3f) * (0.4f + 0.6f * Math.exp(-t * 8f)));
+            // Tremolo: AM modulation at 8 Hz
+            float trem = 0.7f + 0.3f * (float) Math.sin(2 * Math.PI * 8f * t);
+            float base = (float) Math.sin(2 * Math.PI * 280f * i * INV_SR);
+            float harm = (float) Math.sin(2 * Math.PI * 560f * i * INV_SR) * 0.3f;
+            return (base + harm) * env * trem * 0.65f;
+        });
+    }
+
+    /** Cow moo: deep low pitch with long sustain. */
+    private byte[] genCowMoo() {
+        float dur = 0.80f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            float env = (float)(t < 0.1f ? t / 0.1f : Math.exp(-(t - 0.1f) * 3.5f));
+            // Deep 120 Hz with rich harmonics
+            float base = (float) Math.sin(2 * Math.PI * 120f * i * INV_SR);
+            float h2   = (float) Math.sin(2 * Math.PI * 240f * i * INV_SR) * 0.5f;
+            float h3   = (float) Math.sin(2 * Math.PI * 360f * i * INV_SR) * 0.25f;
+            return (float) Math.tanh((base + h2 + h3) * env * 0.8f);
+        });
+    }
+
+    /** Chicken cluck: short percussive click with rising chirp. */
+    private byte[] genChickenCluck() {
+        float dur = 0.18f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            float env = (float) Math.exp(-t * 22f);
+            // Click transient + short chirp
+            float click = (float)(rng.nextGaussian() * 0.4) * (float) Math.exp(-t * 200f);
+            float chirp = (float) Math.sin(2 * Math.PI * (600f + t * 800f) * i * INV_SR) * 0.5f;
+            return (click + chirp) * env * 0.75f;
+        });
+    }
+
+    /** Bow shot: short sharp whistle/whoosh. */
+    private byte[] genBowShot() {
+        float dur = 0.22f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            float env = (float) Math.exp(-t * 18f);
+            // High-frequency whoosh: noise shaped with falling freq
+            float noise = (float)(rng.nextGaussian() * 0.5);
+            float pitch = (float) Math.sin(2 * Math.PI * (1200f - t * 600f) * i * INV_SR) * 0.3f;
+            return (noise + pitch) * env * 0.5f;
+        });
+    }
+
+    /** Animal killed: short yelp/thump. */
+    private byte[] genAnimalKilled() {
+        float dur = 0.35f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            float env = (float) Math.exp(-t * 10f);
+            // Low thump
+            float thump = (float) Math.sin(2 * Math.PI * 180f * i * INV_SR)
+                          * (float) Math.exp(-t * 15f);
+            // Brief yelp
+            float yelp = (float) Math.sin(2 * Math.PI * (600f - t * 400f) * i * INV_SR)
+                         * (float) Math.exp(-t * 20f) * 0.4f;
+            return (float) Math.tanh((thump + yelp) * env * 0.9f);
+        });
+    }
+
+    /** Belly flop: comedic heavy thud. */
+    private byte[] genBellyFlop() {
+        float dur = 0.40f;
+        return synthesize(dur, (i, n) -> {
+            float t = (float) i / n;
+            // Impact at t=0: heavy thump
+            float thump = (float) Math.sin(2 * Math.PI * 90f * i * INV_SR)
+                          * (float) Math.exp(-t * 12f);
+            // Resonant body slap
+            float slap  = (float)(rng.nextGaussian() * 0.3) * (float) Math.exp(-t * 25f);
+            // Comedic mid squeak
+            float squeak = (float) Math.sin(2 * Math.PI * (800f - t * 500f) * i * INV_SR)
+                           * (float) Math.exp(-t * 30f) * 0.2f;
+            return (float) Math.tanh((thump + slap + squeak) * 0.85f);
+        });
     }
 }

@@ -4,6 +4,7 @@ MaterialDef TerrainToon {
         Float HeightScale : 20.0
         Float SunBrightness : 1.0
         Vector3 SunDir
+        Texture2D RiverMask
     }
 
     Technique {

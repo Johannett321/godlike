@@ -1,8 +1,10 @@
 uniform float m_SunBrightness;
 uniform vec3 m_SunDir;
+uniform sampler2D m_RiverMask;
 
 in float vHeight;
 in vec3  vNormal;
+in vec2  vRiverUV;
 
 out vec4 fragColor;
 
@@ -42,6 +44,10 @@ vec3 elevationColor(float h) {
 void main() {
     vec3  lightDir = normalize(m_SunDir);
     vec3  base     = elevationColor(vHeight);
+
+    // Blend in river colour where the mask says so
+    float riverMask = texture(m_RiverMask, vRiverUV).r;
+    base = mix(base, vec3(0.14, 0.52, 0.90), riverMask * 0.75);
 
     float diff    = max(dot(normalize(vNormal), lightDir), 0.0);
     float shade   = toonShade(diff);

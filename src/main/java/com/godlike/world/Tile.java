@@ -34,4 +34,8 @@ public class Tile {
     public boolean isForest() {
         return type == TileType.FOREST;
     }
+
+    public boolean isDungeon() {
+        return type == TileType.DUNGEON;
+    }
 }

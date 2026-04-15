@@ -8,5 +8,7 @@ public enum ToolMode {
     BUILD_FARM,
     BUILD_STONECUTTER,
     BUILD_CARPENTER,
+    BUILD_HUNTER_HUT,
+    BUILD_PADDOCK,
     DEMOLISH
 }

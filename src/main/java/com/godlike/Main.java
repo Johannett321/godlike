@@ -14,7 +14,9 @@ import com.godlike.input.BuildingPlacer;
 import com.godlike.input.CameraController;
 import com.godlike.input.TerrainBrush;
 import com.godlike.input.ToolMode;
+import com.godlike.render.AnimalRenderer;
 import com.godlike.render.BuildingRenderer;
+import com.godlike.render.DungeonRenderer;
 import com.godlike.render.NightDarknessFilter;
 import com.godlike.render.TerrainRenderer;
 import com.godlike.render.TreeRenderer;
@@ -26,6 +28,7 @@ import com.jme3.shadow.DirectionalLightShadowFilter;
 import com.jme3.shadow.EdgeFilteringMode;
 import com.godlike.save.SaveData;
 import com.godlike.save.SaveSystem;
+import com.godlike.entities.Animal;
 import com.godlike.systems.*;
 import com.godlike.ui.BuildMenu;
 import com.godlike.ui.HUD;
@@ -62,6 +65,7 @@ public class Main extends SimpleApplication {
     private ScoreSystem scoreSystem;
     private PopulationSystem populationSystem;
     private JobSystem jobSystem;
+    private AnimalSystem animalSystem;
 
     // ── Render ────────────────────────────────────────────────────────────────
     private TerrainRenderer terrainRenderer;
@@ -69,6 +73,8 @@ public class Main extends SimpleApplication {
     private BuildingRenderer buildingRenderer;
     private VillagerRenderer villagerRenderer;
     private TreeRenderer treeRenderer;
+    private AnimalRenderer animalRenderer;
+    private DungeonRenderer dungeonRenderer;
 
     // ── Input ─────────────────────────────────────────────────────────────────
     private CameraController cameraController;
@@ -139,6 +145,7 @@ public class Main extends SimpleApplication {
         settings.setResolution(1280, 720);
         settings.setFrameRate(60);
         settings.setSamples(1); // MSAA off — custom filter requires sampler2D, not sampler2DMS
+        settings.setAudioRenderer(null); // disable OpenAL — game uses javax.sound.sampled directly
 
         Main app = new Main();
         app.setSettings(settings);
@@ -189,10 +196,10 @@ public class Main extends SimpleApplication {
         world = new WorldMap(seed);
 
         // ── Systems ───────────────────────────────────────────────────────────
-        resourceSystem  = new ResourceSystem(20, 5, 100); // start resources
+        resourceSystem  = new ResourceSystem(50, 25, 100); // start resources
         happinessSystem = new HappinessSystem();
         scoreSystem     = new ScoreSystem();
-        scoreSystem.setScore(1000); // starting score for sculpting
+        scoreSystem.setScore(1_500);
 
         // ── Lighting ──────────────────────────────────────────────────────────
         setupLighting();
@@ -206,14 +213,40 @@ public class Main extends SimpleApplication {
 
         // ── Building & Villager renderers ─────────────────────────────────────
         buildingRenderer = new BuildingRenderer(assetManager, rootNode, terrainRenderer, WorldMap.SIZE);
+        buildingRenderer.setOnConstructed(b -> {
+            if (soundManager != null) soundManager.onBuildingConstructed();
+        });
         villagerRenderer = new VillagerRenderer(assetManager, rootNode, terrainRenderer, world);
+        animalRenderer   = new AnimalRenderer(assetManager, rootNode, terrainRenderer, world);
 
         // ── Trees ─────────────────────────────────────────────────────────────
         treeRenderer = new TreeRenderer(assetManager, rootNode, terrainRenderer, world);
         treeRenderer.buildTrees();
 
+        // ── Dungeon entrances ─────────────────────────────────────────────────
+        dungeonRenderer = new DungeonRenderer(assetManager, rootNode, terrainRenderer, world);
+        dungeonRenderer.buildAll();
+
+        // ── River mask — colours river tiles blue in the terrain shader ───────
+        applyRiverMask();
+
         // ── Camera ────────────────────────────────────────────────────────────
         cameraController = new CameraController(cam, inputManager);
+        cameraController.setTerrainHeightFn((wx, wz) -> terrainRenderer.getHeightAt(wx, wz));
+        cameraController.setCursorTerrainHitFn(() -> {
+            // Ray from screen centre — rotate around what the camera is looking at
+            com.jme3.math.Vector2f centre = new com.jme3.math.Vector2f(
+                    cam.getWidth() / 2f, cam.getHeight() / 2f);
+            Ray ray = new Ray(cam.getWorldCoordinates(centre, 0f),
+                              cam.getWorldCoordinates(centre, 1f));
+            ray.setDirection(ray.getDirection().subtract(ray.getOrigin()).normalizeLocal());
+            com.jme3.terrain.geomipmap.TerrainQuad terrain = terrainRenderer.getTerrain();
+            if (terrain == null) return null;
+            CollisionResults results = new CollisionResults();
+            terrain.collideWith(ray, results);
+            if (results.size() == 0) return null;
+            return results.getClosestCollision().getContactPoint();
+        });
 
         // ── Terrain brush ─────────────────────────────────────────────────────
         terrainBrush = new TerrainBrush(world, terrainRenderer, cam, inputManager,
@@ -221,13 +254,22 @@ public class Main extends SimpleApplication {
 
         // ── Building placer ───────────────────────────────────────────────────
         buildingPlacer = new BuildingPlacer(
-            world, terrainRenderer, buildingRenderer, scoreSystem,
+            world, terrainRenderer, buildingRenderer, scoreSystem, resourceSystem,
             cam, inputManager,
             () -> currentTool,
             tool -> setTool(tool),
             msg -> { if (hud != null) hud.setStatus(msg); },
             () -> { if (soundManager != null) soundManager.onBuildingPlaced(); }
         );
+
+        // ── Animal system + initial spawn ─────────────────────────────────────
+        animalSystem = new AnimalSystem(world);
+        animalSystem.spawnInitialAnimals(25, seed + 777L);
+        // Attach renderer nodes for spawned animals
+        for (Animal a : world.getAnimals()) {
+            animalRenderer.attach(a);
+        }
+        animalSystem.setOnAnimalRemoved(a -> animalRenderer.detach(a));
 
         // ── Job system ────────────────────────────────────────────────────────
         jobSystem = new JobSystem(world, aiMap);
@@ -253,7 +295,7 @@ public class Main extends SimpleApplication {
 
         // ── Build menu ────────────────────────────────────────────────────────
         BuildMenu buildMenu = new BuildMenu(assetManager, guiNode, cam,
-            scoreSystem,
+            scoreSystem, resourceSystem,
             tool -> setTool(tool),
             () -> setTool(ToolMode.NONE));
         hud.setBuildMenu(buildMenu);
@@ -274,9 +316,32 @@ public class Main extends SimpleApplication {
 
         // Wire audio callbacks that need soundManager (created after sky)
         for (VillagerAI ai : aiMap.values()) {
-            ai.setOnWoodDeposited(() -> soundManager.onWoodDeposit());
+            ai.setOnWoodDeposited(  () -> soundManager.onWoodDeposit());
+            ai.setOnStoneDeposited( () -> soundManager.onStoneDeposit());
+            ai.setOnAnimalKilled(a -> {
+                world.removeAnimal(a);
+                animalRenderer.detach(a);
+                soundManager.onAnimalKilled();
+            });
+            ai.setOnBellyFlop(      () -> soundManager.onBellyFlop());
         }
-        villagerRenderer.setOnFootstep(() -> soundManager.onFootstep());
+        villagerRenderer.setOnFootstep(v -> {
+            float mapHalf = world.getSize() / 2f;
+            float wx = v.getPosX() - mapHalf;
+            float wz = v.getPosZ() - mapHalf;
+            float dx = cam.getLocation().x - wx;
+            float dz = cam.getLocation().z - wz;
+            if (dx * dx + dz * dz < 20f * 20f) soundManager.onFootstep();
+        });
+        villagerRenderer.setOnBowShot(  () -> soundManager.onBowShot());
+        skySystem.setOnThunder(() -> soundManager.onThunder());
+
+        // Wire animal sounds
+        animalSystem.setOnPigSound(     () -> soundManager.onPigSound());
+        animalSystem.setOnSheepSound(   () -> soundManager.onSheepSound());
+        animalSystem.setOnCowSound(     () -> soundManager.onCowSound());
+        animalSystem.setOnChickenSound( () -> soundManager.onChickenSound());
+        animalSystem.setCameraXZFn(() -> new float[]{cam.getLocation().x, cam.getLocation().z});
 
         // ── Post-process: shadows + night darkness ────────────────────────────
         setupPostProcessing();
@@ -365,6 +430,11 @@ public class Main extends SimpleApplication {
         }
 
         treeRenderer.update(tpf);
+        animalSystem.update(tpf);
+        // Update animal scene nodes
+        for (Animal a : world.getAnimals()) {
+            animalRenderer.update(a, tpf);
+        }
         playNearbyChoppingSound();
         playNearbyChildSound();
         playNearbyBuildingSound();
@@ -394,6 +464,27 @@ public class Main extends SimpleApplication {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /**
+     * Builds a 129×129 greyscale image where river tiles are white (R=1) and
+     * everything else is black (R=0), then hands it to the terrain shader as
+     * a mask texture. The shader blends those pixels to a water-blue colour.
+     */
+    private void applyRiverMask() {
+        int size = WorldMap.SIZE;
+        java.awt.image.BufferedImage img =
+                new java.awt.image.BufferedImage(size, size,
+                        java.awt.image.BufferedImage.TYPE_BYTE_GRAY);
+        for (int[] tile : world.getRiverTiles()) {
+            // Flip Z: jME terrain UV origin is bottom-left, image origin is top-left
+            img.getRaster().setSample(tile[0], size - 1 - tile[1], 0, 255);
+        }
+        com.jme3.texture.Image jmeImg = new com.jme3.texture.plugins.AWTLoader().load(img, false);
+        com.jme3.texture.Texture2D mask = new com.jme3.texture.Texture2D(jmeImg);
+        mask.setMagFilter(com.jme3.texture.Texture.MagFilter.Bilinear);
+        mask.setMinFilter(com.jme3.texture.Texture.MinFilter.BilinearNoMipMaps);
+        terrainRenderer.setRiverMask(mask);
+    }
 
     private void setupLighting() {
         // Ambient light — updated each frame by SkySystem
@@ -618,10 +709,13 @@ public class Main extends SimpleApplication {
             case BUILD_FARM        -> com.godlike.buildings.BuildingType.FARM;
             case BUILD_STONECUTTER -> com.godlike.buildings.BuildingType.STONECUTTER_HUT;
             case BUILD_CARPENTER   -> com.godlike.buildings.BuildingType.CARPENTER_WORKSHOP;
+            case BUILD_HUNTER_HUT  -> com.godlike.buildings.BuildingType.HUNTER_HUT;
+            case BUILD_PADDOCK     -> com.godlike.buildings.BuildingType.PADDOCK;
             default -> null;
         };
         boolean valid = tile != null && tile.isBuildable()
-                     && type != null && scoreSystem.getScore() >= type.scoreCost;
+                     && type != null && scoreSystem.getScore() >= type.scoreCost
+                     && resourceSystem.canAfford(type.woodCost, type.stoneCost, 0);
 
         float wx = tileX - mapHalf;
         float wz = tileZ - mapHalf;
@@ -768,6 +862,17 @@ public class Main extends SimpleApplication {
         ai.setNightFn(() -> skySystem != null && skySystem.isNight());
         ai.setOnWoodDeposited(() -> {
             if (soundManager != null) soundManager.onWoodDeposit();
+        });
+        ai.setOnStoneDeposited(() -> {
+            if (soundManager != null) soundManager.onStoneDeposit();
+        });
+        ai.setOnAnimalKilled(a -> {
+            world.removeAnimal(a);
+            if (animalRenderer != null) animalRenderer.detach(a);
+            if (soundManager != null) soundManager.onAnimalKilled();
+        });
+        ai.setOnBellyFlop(() -> {
+            if (soundManager != null) soundManager.onBellyFlop();
         });
     }
 
@@ -920,7 +1025,8 @@ public class Main extends SimpleApplication {
                 case FARM                -> new Farm(d.buildingTileX[i], d.buildingTileZ[i]);
                 case STONECUTTER_HUT     -> new StonecutterHut(d.buildingTileX[i], d.buildingTileZ[i]);
                 case CARPENTER_WORKSHOP  -> new CarpenterWorkshop(d.buildingTileX[i], d.buildingTileZ[i]);
-
+                case HUNTER_HUT          -> new com.godlike.buildings.HunterHut(d.buildingTileX[i], d.buildingTileZ[i]);
+                case PADDOCK             -> new com.godlike.buildings.Paddock(d.buildingTileX[i], d.buildingTileZ[i]);
             };
             // Restore construction state before attaching (so renderer shows right visual)
             if (d.buildingConstructed != null) {
@@ -995,6 +1101,8 @@ public class Main extends SimpleApplication {
                 case BUILD_FARM        -> com.godlike.buildings.BuildingType.FARM;
                 case BUILD_STONECUTTER -> com.godlike.buildings.BuildingType.STONECUTTER_HUT;
                 case BUILD_CARPENTER   -> com.godlike.buildings.BuildingType.CARPENTER_WORKSHOP;
+                case BUILD_HUNTER_HUT  -> com.godlike.buildings.BuildingType.HUNTER_HUT;
+                case BUILD_PADDOCK     -> com.godlike.buildings.BuildingType.PADDOCK;
                 default -> null;
             };
             if (ghostType != null) buildingRenderer.showGhost(ghostType);
@@ -1009,6 +1117,8 @@ public class Main extends SimpleApplication {
                 case BUILD_FARM        -> "Place: Farm (300\u2605)  —  click to place  |  ESC to cancel";
                 case BUILD_STONECUTTER -> "Place: Stonecutter Hut (350\u2605)  —  click to place  |  ESC to cancel";
                 case BUILD_CARPENTER   -> "Place: Carpenter Workshop (400\u2605)  —  click to place  |  ESC to cancel";
+                case BUILD_HUNTER_HUT  -> "Place: Hunter's Hut (5000\u2605)  —  click to place  |  ESC to cancel";
+                case BUILD_PADDOCK     -> "Place: Paddock (20000\u2605)  —  click to place  |  ESC to cancel";
                 case DEMOLISH          -> "Demolish  —  click a building to remove it  |  ESC to cancel  [X]";
                 case NONE              -> "";
             };

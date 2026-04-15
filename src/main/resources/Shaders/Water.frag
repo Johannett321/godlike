@@ -1,5 +1,3 @@
-#version 150
-
 uniform float m_SunBrightness;
 uniform vec3  m_SunDir;
 uniform vec3  g_CameraPosition;

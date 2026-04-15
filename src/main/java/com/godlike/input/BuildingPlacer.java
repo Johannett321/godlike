@@ -2,8 +2,11 @@ package com.godlike.input;
 
 import com.godlike.buildings.*;
 import com.godlike.buildings.CarpenterWorkshop;
+import com.godlike.buildings.HunterHut;
+import com.godlike.buildings.Paddock;
 import com.godlike.render.BuildingRenderer;
 import com.godlike.render.TerrainRenderer;
+import com.godlike.systems.ResourceSystem;
 import com.godlike.systems.ScoreSystem;
 import com.godlike.world.WorldMap;
 import com.jme3.collision.CollisionResults;
@@ -29,6 +32,7 @@ public class BuildingPlacer implements ActionListener {
     private final TerrainRenderer terrainRenderer;
     private final BuildingRenderer buildingRenderer;
     private final ScoreSystem score;
+    private final ResourceSystem resources;
     private final Camera cam;
     private final InputManager input;
     private final Consumer<String> statusCallback;
@@ -38,6 +42,7 @@ public class BuildingPlacer implements ActionListener {
 
     public BuildingPlacer(WorldMap world, TerrainRenderer terrainRenderer,
                           BuildingRenderer buildingRenderer, ScoreSystem score,
+                          ResourceSystem resources,
                           Camera cam, InputManager input,
                           Supplier<ToolMode> toolSupplier, Consumer<ToolMode> toolSetter,
                           Consumer<String> statusCallback, Runnable onPlaced) {
@@ -45,6 +50,7 @@ public class BuildingPlacer implements ActionListener {
         this.terrainRenderer = terrainRenderer;
         this.buildingRenderer = buildingRenderer;
         this.score = score;
+        this.resources = resources;
         this.cam = cam;
         this.input = input;
         this.toolSupplier = toolSupplier;
@@ -67,7 +73,8 @@ public class BuildingPlacer implements ActionListener {
     public boolean isPlacing() {
         ToolMode m = toolSupplier.get();
         return m == ToolMode.BUILD_HOUSE || m == ToolMode.BUILD_FARM
-                || m == ToolMode.BUILD_STONECUTTER || m == ToolMode.BUILD_CARPENTER;
+                || m == ToolMode.BUILD_STONECUTTER || m == ToolMode.BUILD_CARPENTER
+                || m == ToolMode.BUILD_HUNTER_HUT  || m == ToolMode.BUILD_PADDOCK;
     }
 
     /** Called by Main when the user left-clicks while a BUILD_* tool is active. */
@@ -78,6 +85,8 @@ public class BuildingPlacer implements ActionListener {
             case BUILD_FARM        -> BuildingType.FARM;
             case BUILD_STONECUTTER -> BuildingType.STONECUTTER_HUT;
             case BUILD_CARPENTER   -> BuildingType.CARPENTER_WORKSHOP;
+            case BUILD_HUNTER_HUT  -> BuildingType.HUNTER_HUT;
+            case BUILD_PADDOCK     -> BuildingType.PADDOCK;
             default -> null;
         };
         if (type != null) tryPlace(type);
@@ -111,14 +120,22 @@ public class BuildingPlacer implements ActionListener {
             statusCallback.accept("Not enough score! Need " + selectedType.scoreCost + " ★");
             return;
         }
+        if (!resources.canAfford(selectedType.woodCost, selectedType.stoneCost, 0)) {
+            statusCallback.accept("Need " + selectedType.woodCost + " wood + "
+                    + selectedType.stoneCost + " stone to build this");
+            return;
+        }
 
         score.deductScore(selectedType.scoreCost);
+        resources.spend(selectedType.woodCost, selectedType.stoneCost, 0);
 
         Building b = switch (selectedType) {
             case HOUSE                -> new House(tileX, tileZ);
             case FARM                 -> new Farm(tileX, tileZ);
             case STONECUTTER_HUT      -> new StonecutterHut(tileX, tileZ);
             case CARPENTER_WORKSHOP   -> new CarpenterWorkshop(tileX, tileZ);
+            case HUNTER_HUT           -> new HunterHut(tileX, tileZ);
+            case PADDOCK              -> new Paddock(tileX, tileZ);
         };
 
         world.addBuilding(b);

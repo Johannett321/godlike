@@ -17,29 +17,45 @@ import com.jme3.scene.shape.Sphere;
 import java.util.Random;
 
 /**
- * Manages the day/night cycle, sun, moon, clouds, weather, and rain.
+ * Manages the day/night cycle, sun, moon, clouds, weather, rain, and thunder.
  *
  * Day cycle: ~6 real minutes per full day.
- * Weather: transitions between CLEAR, PARTLY_CLOUDY, OVERCAST, RAINY.
+ *
+ * Weather states (lightest to heaviest):
+ *   ALMOST_CLEAR  – a few wispy clouds, bright sky
+ *   FEW_CLOUDS    – scattered clouds
+ *   MANY_CLOUDS   – broken cloud cover
+ *   LOTS_OF_CLOUDS– heavy but not solid cover
+ *   OVERCAST      – solid grey blanket
+ *   RAINY         – overcast + rain
+ *   THUNDERSTORM  – overcast + rain + lightning flashes + thunder
  */
 public class SkySystem {
 
-    // ── Time ─────────────────────────────────────────────────────────────────
-    private static final float DAY_DURATION = 360f; // seconds per full day
+    // ── Time ──────────────────────────────────────────────────────────────────
+    private static final float DAY_DURATION = 360f;
     private static final float TWO_PI = FastMath.TWO_PI;
 
-    private float dayTime = 0.25f; // start at dawn (0=midnight, 0.25=dawn, 0.5=noon, 0.75=dusk)
+    private float dayTime = 0.25f; // 0=midnight, 0.25=dawn, 0.5=noon, 0.75=dusk
 
     // ── Weather ───────────────────────────────────────────────────────────────
-    private enum WeatherState { CLEAR, PARTLY_CLOUDY, OVERCAST, RAINY }
-    private WeatherState weather = WeatherState.CLEAR;
-    private float weatherTimer = 0f;
-    private float nextWeatherChange = 120f; // 2 minutes to start
+    private enum WeatherState {
+        ALMOST_CLEAR, FEW_CLOUDS, MANY_CLOUDS, LOTS_OF_CLOUDS, OVERCAST, RAINY, THUNDERSTORM
+    }
+    private WeatherState weather = WeatherState.FEW_CLOUDS;
+    private float weatherTimer     = 0f;
+    private float nextWeatherChange = 90f;
     private final Random rng = new Random(54321L);
+
+    // ── Thunder / lightning ───────────────────────────────────────────────────
+    private float lightningFlash   = 0f;   // 0=none, 1=peak; decays exponentially
+    private float thunderTimer     = 0f;   // countdown to next strike
+    private float thunderSoundDelay = 0f;  // seconds until boom plays after flash
+    private boolean thunderBoomPending = false;
+    private Runnable onThunder;            // wired by Main → SoundManager
 
     // ── Orbit ─────────────────────────────────────────────────────────────────
     private static final float ORBIT_RADIUS = 280f;
-    private static final float ORBIT_TILT = 0.35f; // slight north-south tilt
 
     // ── Scene refs ────────────────────────────────────────────────────────────
     private final AssetManager assetManager;
@@ -48,7 +64,6 @@ public class SkySystem {
     private final AmbientLight ambientLight;
     private final DirectionalLight sunLight;
 
-    // ── Sky brightness (updated each frame) ──────────────────────────────────
     private float sunBrightness = 1f;
 
     // ── Geometry ──────────────────────────────────────────────────────────────
@@ -60,39 +75,51 @@ public class SkySystem {
     private static final int CLOUD_COUNT = 14;
     private static final int RAIN_COUNT  = 350;
 
-    private final float[] cloudX = new float[CLOUD_COUNT];
-    private final float[] cloudZ = new float[CLOUD_COUNT];
+    private final float[] cloudX     = new float[CLOUD_COUNT];
+    private final float[] cloudZ     = new float[CLOUD_COUNT];
     private final float[] cloudSpeed = new float[CLOUD_COUNT];
+
+    // Per-cloud opacity (each cloud fades in/out independently)
+    private final float[] cloudCurrentOpacity = new float[CLOUD_COUNT];
+    private final float[] cloudTargetOpacity  = new float[CLOUD_COUNT];
 
     private final float[] rainX = new float[RAIN_COUNT];
     private final float[] rainY = new float[RAIN_COUNT];
     private final float[] rainZ = new float[RAIN_COUNT];
-    private float targetCloudOpacity = 0f;
-    private float currentCloudOpacity = 0f;
 
     public SkySystem(AssetManager assetManager, Node rootNode, ViewPort viewPort,
                      AmbientLight ambientLight, DirectionalLight sunLight) {
         this.assetManager = assetManager;
-        this.rootNode = rootNode;
-        this.viewPort = viewPort;
+        this.rootNode     = rootNode;
+        this.viewPort     = viewPort;
         this.ambientLight = ambientLight;
-        this.sunLight = sunLight;
+        this.sunLight     = sunLight;
 
         buildSun();
         buildMoon();
         buildClouds();
         buildRain();
+
+        // Apply starting weather (FEW_CLOUDS) so clouds are visible from frame 1
+        applyWeatherToCloudTargets();
+        // Seed current opacities to target so there's no fade-in at startup
+        System.arraycopy(cloudTargetOpacity, 0, cloudCurrentOpacity, 0, CLOUD_COUNT);
     }
+
+    // ── Public API ─────────────────────────────────────────────────────────────
+
+    public void setOnThunder(Runnable cb) { this.onThunder = cb; }
 
     // ── Main update ───────────────────────────────────────────────────────────
 
     public void update(float tpf) {
         dayTime = (dayTime + tpf / DAY_DURATION) % 1f;
-        float angle = dayTime * TWO_PI; // 0 = midnight, π/2 = dawn, π = noon, 3π/2 = dusk
+        float angle = dayTime * TWO_PI;
 
         updateSunMoon(angle);
-        updateSkyColor(angle);
-        updateWeather(tpf, angle);
+        updateSkyColor();
+        updateWeather(tpf);
+        updateThunder(tpf);
         updateClouds(tpf);
         updateRain(tpf);
     }
@@ -100,129 +127,205 @@ public class SkySystem {
     // ── Sun & Moon ────────────────────────────────────────────────────────────
 
     private void updateSunMoon(float angle) {
-        // Sun orbits: rises at angle=π/2 (east), peaks at π (south), sets at 3π/2 (west)
-        float sunAngle = angle - FastMath.HALF_PI; // shift so noon = top
+        float sunAngle = angle - FastMath.HALF_PI;
         float sx = FastMath.cos(sunAngle) * ORBIT_RADIUS;
         float sy = FastMath.sin(sunAngle) * ORBIT_RADIUS;
-        float sz = sunAngle * ORBIT_TILT * 0f + ORBIT_RADIUS * 0.15f; // slight z offset
+        float sz = ORBIT_RADIUS * 0.15f;
 
         sunGeo.setLocalTranslation(sx, sy, sz);
         sunGeo.setCullHint(sy > -20f ? com.jme3.scene.Spatial.CullHint.Dynamic
                                      : com.jme3.scene.Spatial.CullHint.Always);
-
-        // Moon is opposite
         moonGeo.setLocalTranslation(-sx, -sy, -sz);
         moonGeo.setCullHint(sy < 20f ? com.jme3.scene.Spatial.CullHint.Dynamic
                                      : com.jme3.scene.Spatial.CullHint.Always);
-
-        // Sun drives the directional light direction (from sun toward origin)
         if (sy > 0) {
             sunLight.setDirection(new Vector3f(-sx, -sy, -sz).normalizeLocal());
         }
     }
 
-    private void updateSkyColor(float angle) {
-        // angle: 0=midnight, π/2=dawn, π=noon, 3π/2=dusk
-        float normalized = dayTime; // 0-1
+    // ── Sky colour ────────────────────────────────────────────────────────────
 
+    private void updateSkyColor() {
+        float n = dayTime;
         ColorRGBA sky;
-        float sunBrightness;
+        float brightness;
 
-        if (normalized < 0.20f) {          // night → pre-dawn
-            float t = normalized / 0.20f;
+        if (n < 0.20f) {
+            float t = n / 0.20f;
             sky = lerp(NIGHT_SKY, DAWN_SKY, t);
-            sunBrightness = lerp(0.05f, 0.3f, t);
-        } else if (normalized < 0.30f) {   // dawn
-            float t = (normalized - 0.20f) / 0.10f;
+            brightness = lerp(0.05f, 0.30f, t);
+        } else if (n < 0.30f) {
+            float t = (n - 0.20f) / 0.10f;
             sky = lerp(DAWN_SKY, DAY_SKY, t);
-            sunBrightness = lerp(0.3f, 1.0f, t);
-        } else if (normalized < 0.70f) {   // day
+            brightness = lerp(0.30f, 1.0f, t);
+        } else if (n < 0.70f) {
             sky = DAY_SKY;
-            sunBrightness = 1.0f;
-        } else if (normalized < 0.75f) {   // sunset (brief orange flash)
-            float t = (normalized - 0.70f) / 0.05f;
-            ColorRGBA SUNSET = new ColorRGBA(0.85f, 0.42f, 0.12f, 1f);
-            sky = lerp(DAY_SKY, SUNSET, t);
-            sunBrightness = lerp(1.0f, 0.6f, t);
-        } else if (normalized < 0.80f) {   // twilight: orange → dark indigo
-            float t = (normalized - 0.75f) / 0.05f;
-            ColorRGBA SUNSET = new ColorRGBA(0.85f, 0.42f, 0.12f, 1f);
-            sky = lerp(SUNSET, DUSK_SKY, t);
-            sunBrightness = lerp(0.6f, 0.15f, t);
-        } else {                            // night
-            float t = (normalized - 0.80f) / 0.20f;
+            brightness = 1.0f;
+        } else if (n < 0.75f) {
+            float t = (n - 0.70f) / 0.05f;
+            sky = lerp(DAY_SKY, SUNSET_SKY, t);
+            brightness = lerp(1.0f, 0.6f, t);
+        } else if (n < 0.80f) {
+            float t = (n - 0.75f) / 0.05f;
+            sky = lerp(SUNSET_SKY, DUSK_SKY, t);
+            brightness = lerp(0.6f, 0.15f, t);
+        } else {
+            float t = (n - 0.80f) / 0.20f;
             sky = lerp(DUSK_SKY, NIGHT_SKY, t);
-            sunBrightness = lerp(0.15f, 0.05f, t);
+            brightness = lerp(0.15f, 0.05f, t);
         }
 
-        // Darken sky during overcast/rain
+        // Darken based on cloud cover
         float weatherDarken = switch (weather) {
-            case CLEAR         -> 0f;
-            case PARTLY_CLOUDY -> 0.15f;
-            case OVERCAST      -> 0.30f;
-            case RAINY         -> 0.45f;
+            case ALMOST_CLEAR   -> 0.00f;
+            case FEW_CLOUDS     -> 0.06f;
+            case MANY_CLOUDS    -> 0.14f;
+            case LOTS_OF_CLOUDS -> 0.22f;
+            case OVERCAST       -> 0.32f;
+            case RAINY          -> 0.44f;
+            case THUNDERSTORM   -> 0.52f;
         };
         sky = lerp(sky, OVERCAST_SKY, weatherDarken);
 
-        this.sunBrightness = sunBrightness;
+        // Lightning flash: briefly bleach sky toward white
+        if (lightningFlash > 0.01f) {
+            sky = lerp(sky, LIGHTNING_SKY, lightningFlash * 0.7f);
+        }
+
+        this.sunBrightness = brightness;
         viewPort.setBackgroundColor(sky);
 
-        // Ambient light tracks sky brightness
-        float ambient = FastMath.clamp(sunBrightness * 0.45f, 0.04f, 0.45f);
-        ambientLight.setColor(new ColorRGBA(ambient, ambient * 0.95f, ambient * 0.85f, 1f));
+        float ambient = FastMath.clamp(brightness * 0.45f, 0.04f, 0.45f);
+        // Lightning spikes ambient to bright white
+        float flashBoost = lightningFlash * 1.8f;
+        ambientLight.setColor(new ColorRGBA(
+            Math.min(1f, ambient + flashBoost),
+            Math.min(1f, ambient * 0.95f + flashBoost),
+            Math.min(1f, ambient * 0.85f + flashBoost),
+            1f));
 
-        // Sun light intensity
-        float sunI = FastMath.clamp(sunBrightness * (1f - weatherDarken * 0.7f), 0f, 1f);
+        float sunI = FastMath.clamp(brightness * (1f - weatherDarken * 0.7f), 0f, 1f);
         sunLight.setColor(new ColorRGBA(sunI, sunI * 0.92f, sunI * 0.80f, 1f));
     }
 
-    // ── Weather ───────────────────────────────────────────────────────────────
+    // ── Weather transitions ───────────────────────────────────────────────────
 
-    private void updateWeather(float tpf, float angle) {
+    private void updateWeather(float tpf) {
         weatherTimer += tpf;
         if (weatherTimer < nextWeatherChange) return;
         weatherTimer = 0f;
-        nextWeatherChange = 90f + rng.nextFloat() * 150f; // 1.5–4 minutes
+        nextWeatherChange = 90f + rng.nextFloat() * 150f; // 1.5–4 min
 
-        // Pick next weather (biased toward clear/partly-cloudy)
-        int roll = rng.nextInt(10);
+        // Weighted roll: bias toward lighter weather, thunderstorm rare
+        int roll = rng.nextInt(100);
         weather = switch (roll) {
-            case 0, 1, 2, 3 -> WeatherState.CLEAR;
-            case 4, 5, 6    -> WeatherState.PARTLY_CLOUDY;
-            case 7, 8       -> WeatherState.OVERCAST;
-            default         -> WeatherState.RAINY;
+            case  0, 1, 2, 3,  4,  5,  6,  7,  8,  9,
+                 10,11,12,13, 14, 15, 16, 17, 18, 19,
+                 20,21,22,23, 24                        -> WeatherState.ALMOST_CLEAR;   // 25 %
+            case 25,26,27,28, 29, 30, 31, 32, 33, 34,
+                 35,36,37,38, 39, 40, 41, 42, 43, 44,
+                 45,46,47,48, 49                        -> WeatherState.FEW_CLOUDS;     // 25 %
+            case 50,51,52,53, 54, 55, 56, 57, 58, 59,
+                 60,61,62,63, 64, 65, 66, 67, 68, 69   -> WeatherState.MANY_CLOUDS;    // 20 %
+            case 70,71,72,73, 74, 75, 76, 77, 78, 79,
+                 80,81,82,83, 84                        -> WeatherState.LOTS_OF_CLOUDS; // 15 %
+            case 85,86,87,88, 89, 90, 91, 92           -> WeatherState.OVERCAST;        //  8 %
+            case 93,94,95,96, 97                        -> WeatherState.RAINY;          //  5 %
+            default                                     -> WeatherState.THUNDERSTORM;   //  2 %
         };
 
-        targetCloudOpacity = switch (weather) {
-            case CLEAR         -> 0.0f;
-            case PARTLY_CLOUDY -> 0.5f;
-            case OVERCAST      -> 0.85f;
-            case RAINY         -> 1.0f;
-        };
+        applyWeatherToCloudTargets();
 
-        rainNode.setCullHint(weather == WeatherState.RAINY
-                ? com.jme3.scene.Spatial.CullHint.Dynamic
-                : com.jme3.scene.Spatial.CullHint.Always);
+        boolean raining = weather == WeatherState.RAINY || weather == WeatherState.THUNDERSTORM;
+        rainNode.setCullHint(raining ? com.jme3.scene.Spatial.CullHint.Dynamic
+                                     : com.jme3.scene.Spatial.CullHint.Always);
+
+        // Reset thunder countdown when entering thunderstorm
+        if (weather == WeatherState.THUNDERSTORM) {
+            thunderTimer = 5f + rng.nextFloat() * 8f; // first strike in 5–13 s
+        }
+    }
+
+    /**
+     * Sets per-cloud opacity targets based on the current weather state.
+     * Heavier weather = more clouds at higher opacity.
+     */
+    private void applyWeatherToCloudTargets() {
+        int   activeCount   = switch (weather) {
+            case ALMOST_CLEAR   ->  3;
+            case FEW_CLOUDS     ->  5;
+            case MANY_CLOUDS    ->  8;
+            case LOTS_OF_CLOUDS -> 11;
+            case OVERCAST, RAINY, THUNDERSTORM -> CLOUD_COUNT;
+        };
+        float baseOpacity = switch (weather) {
+            case ALMOST_CLEAR   -> 0.22f;
+            case FEW_CLOUDS     -> 0.48f;
+            case MANY_CLOUDS    -> 0.68f;
+            case LOTS_OF_CLOUDS -> 0.80f;
+            case OVERCAST       -> 0.90f;
+            case RAINY          -> 0.94f;
+            case THUNDERSTORM   -> 0.98f;
+        };
+        for (int i = 0; i < CLOUD_COUNT; i++) {
+            cloudTargetOpacity[i] = (i < activeCount) ? baseOpacity : 0f;
+        }
+    }
+
+    // ── Thunder / lightning ───────────────────────────────────────────────────
+
+    private void updateThunder(float tpf) {
+        // Decay any active flash
+        if (lightningFlash > 0f) {
+            lightningFlash *= (float) Math.pow(0.04f, tpf); // very fast decay
+            if (lightningFlash < 0.005f) lightningFlash = 0f;
+        }
+
+        // Pending sound delay
+        if (thunderBoomPending) {
+            thunderSoundDelay -= tpf;
+            if (thunderSoundDelay <= 0f) {
+                thunderBoomPending = false;
+                if (onThunder != null) onThunder.run();
+            }
+        }
+
+        if (weather != WeatherState.THUNDERSTORM) return;
+
+        thunderTimer -= tpf;
+        if (thunderTimer > 0f) return;
+
+        // Fire a lightning strike
+        lightningFlash = 1.0f;
+
+        // Thunder follows 0.3–2.5 s after the flash (distance illusion)
+        thunderSoundDelay = 0.3f + rng.nextFloat() * 2.2f;
+        thunderBoomPending = true;
+
+        // Schedule next strike in 8–25 s
+        thunderTimer = 8f + rng.nextFloat() * 17f;
     }
 
     // ── Clouds ────────────────────────────────────────────────────────────────
 
     private void updateClouds(float tpf) {
-        // Smoothly adjust cloud visibility
-        currentCloudOpacity = lerp(currentCloudOpacity, targetCloudOpacity, tpf * 0.3f);
+        float lerpRate = tpf * 0.25f; // slow opacity transitions
 
         for (int i = 0; i < CLOUD_COUNT; i++) {
             cloudX[i] += cloudSpeed[i] * tpf;
             if (cloudX[i] > 180f) cloudX[i] = -180f;
 
+            // Lerp each cloud's opacity toward its individual target
+            cloudCurrentOpacity[i] += (cloudTargetOpacity[i] - cloudCurrentOpacity[i]) * lerpRate;
+
             com.jme3.scene.Spatial cloud = cloudNode.getChild(i);
             if (cloud instanceof Node cn) {
                 cn.setLocalTranslation(cloudX[i], cn.getLocalTranslation().y, cloudZ[i]);
-                // Update alpha on ALL puff geometries
+                float alpha = cloudCurrentOpacity[i];
                 for (int j = 0; j < cn.getQuantity(); j++) {
                     if (cn.getChild(j) instanceof Geometry geo) {
                         geo.getMaterial().setColor("Color",
-                                new ColorRGBA(0.96f, 0.97f, 1.00f, currentCloudOpacity));
+                                new ColorRGBA(0.96f, 0.97f, 1.00f, alpha));
                     }
                 }
             }
@@ -232,24 +335,21 @@ public class SkySystem {
     // ── Rain ──────────────────────────────────────────────────────────────────
 
     private void updateRain(float tpf) {
-        if (weather != WeatherState.RAINY) return;
+        boolean raining = weather == WeatherState.RAINY || weather == WeatherState.THUNDERSTORM;
+        if (!raining) return;
 
         float fallSpeed = 30f;
-        float rainArea = 120f;
+        float rainArea  = 120f;
 
         for (int i = 0; i < RAIN_COUNT; i++) {
             rainY[i] -= fallSpeed * tpf;
             if (rainY[i] < -5f) {
-                // Reset to top with random XZ position
                 rainY[i] = 45f + rng.nextFloat() * 10f;
                 rainX[i] = (rng.nextFloat() - 0.5f) * rainArea * 2f;
                 rainZ[i] = (rng.nextFloat() - 0.5f) * rainArea * 2f;
             }
-
             com.jme3.scene.Spatial drop = rainNode.getChild(i);
-            if (drop != null) {
-                drop.setLocalTranslation(rainX[i], rainY[i], rainZ[i]);
-            }
+            if (drop != null) drop.setLocalTranslation(rainX[i], rainY[i], rainZ[i]);
         }
     }
 
@@ -261,8 +361,8 @@ public class SkySystem {
         Material mat = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
         mat.setColor("Color", new ColorRGBA(1.0f, 0.93f, 0.30f, 1f));
         sunGeo.setMaterial(mat);
-        rootNode.attachChild(sunGeo);
         sunGeo.setShadowMode(com.jme3.renderer.queue.RenderQueue.ShadowMode.Off);
+        rootNode.attachChild(sunGeo);
     }
 
     private void buildMoon() {
@@ -271,32 +371,29 @@ public class SkySystem {
         Material mat = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
         mat.setColor("Color", new ColorRGBA(0.88f, 0.90f, 0.96f, 1f));
         moonGeo.setMaterial(mat);
-        rootNode.attachChild(moonGeo);
         moonGeo.setShadowMode(com.jme3.renderer.queue.RenderQueue.ShadowMode.Off);
+        rootNode.attachChild(moonGeo);
     }
 
     private void buildClouds() {
         float[] altitudes = {32f, 34f, 36f, 33f, 35f, 37f, 32f, 34f, 36f, 33f, 35f, 37f, 34f, 33f};
-        float[] widths    = {14f, 20f, 10f, 18f, 12f, 16f, 22f, 11f, 15f, 19f, 13f, 17f, 9f, 21f};
-        float[] depths    = { 6f,  8f,  5f,  7f,  6f,  9f,  7f,  5f,  8f,  6f,  7f,  5f, 6f,  8f};
+        float[] widths    = {14f, 20f, 10f, 18f, 12f, 16f, 22f, 11f, 15f, 19f, 13f, 17f,  9f, 21f};
+        float[] depths    = { 6f,  8f,  5f,  7f,  6f,  9f,  7f,  5f,  8f,  6f,  7f,  5f,  6f,  8f};
 
         for (int i = 0; i < CLOUD_COUNT; i++) {
-            cloudX[i] = (rng.nextFloat() - 0.5f) * 360f;
-            cloudZ[i] = (rng.nextFloat() - 0.5f) * 280f;
-            cloudSpeed[i] = 2f + rng.nextFloat() * 3f; // 2–5 units/sec
+            cloudX[i]     = (rng.nextFloat() - 0.5f) * 360f;
+            cloudZ[i]     = (rng.nextFloat() - 0.5f) * 280f;
+            cloudSpeed[i] = 2f + rng.nextFloat() * 3f;
 
             float w = widths[i], d = depths[i];
-            Node cloudNode2 = new Node("cloud_" + i);
+            Node cn = new Node("cloud_" + i);
 
-            // Build a multi-puff cloud so it looks organic instead of a flat box
-            // Each cloud = 1 wide base + 3–4 smaller rounded puffs at varying offsets
             float[][] puffs = {
-                // {halfW, halfH, halfD, offX, offY, offZ}
-                {w,       2.0f, d,       0f,          0f,   0f},           // wide flat base
-                {w*0.55f, 2.8f, d*0.70f, -w*0.28f,   2.2f,  d*0.05f},     // left puff
-                {w*0.60f, 3.2f, d*0.65f,  w*0.22f,   2.5f, -d*0.10f},     // right puff
-                {w*0.40f, 2.5f, d*0.55f, -w*0.05f,   4.0f,  d*0.08f},     // top center
-                {w*0.28f, 1.8f, d*0.45f,  w*0.38f,   1.5f,  d*0.30f},     // side blob
+                {w,        2.0f, d,        0f,        0f,   0f},
+                {w*0.55f,  2.8f, d*0.70f, -w*0.28f,  2.2f,  d*0.05f},
+                {w*0.60f,  3.2f, d*0.65f,  w*0.22f,  2.5f, -d*0.10f},
+                {w*0.40f,  2.5f, d*0.55f, -w*0.05f,  4.0f,  d*0.08f},
+                {w*0.28f,  1.8f, d*0.45f,  w*0.38f,  1.5f,  d*0.30f},
             };
 
             for (float[] p : puffs) {
@@ -307,28 +404,26 @@ public class SkySystem {
                 geo.setMaterial(mat);
                 geo.setQueueBucket(com.jme3.renderer.queue.RenderQueue.Bucket.Transparent);
                 geo.setLocalTranslation(p[3], p[4], p[5]);
-                cloudNode2.attachChild(geo);
+                cn.attachChild(geo);
             }
 
-            cloudNode2.setLocalTranslation(cloudX[i], altitudes[i], cloudZ[i]);
-            cloudNode.attachChild(cloudNode2);
+            cn.setLocalTranslation(cloudX[i], altitudes[i], cloudZ[i]);
+            cloudNode.attachChild(cn);
         }
 
-        rootNode.attachChild(cloudNode);
         cloudNode.setShadowMode(com.jme3.renderer.queue.RenderQueue.ShadowMode.Off);
+        rootNode.attachChild(cloudNode);
     }
 
     private void buildRain() {
         float rainArea = 120f;
-
         for (int i = 0; i < RAIN_COUNT; i++) {
             rainX[i] = (rng.nextFloat() - 0.5f) * rainArea * 2f;
             rainY[i] = rng.nextFloat() * 50f;
             rainZ[i] = (rng.nextFloat() - 0.5f) * rainArea * 2f;
 
-            Box mesh = new Box(0.025f, 0.45f, 0.025f);
-            Geometry drop = new Geometry("drop_" + i, mesh);
-            Material mat = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
+            Geometry drop = new Geometry("drop_" + i, new Box(0.025f, 0.45f, 0.025f));
+            Material mat  = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
             mat.setColor("Color", new ColorRGBA(0.55f, 0.65f, 0.85f, 0.7f));
             mat.getAdditionalRenderState().setBlendMode(RenderState.BlendMode.Alpha);
             drop.setMaterial(mat);
@@ -336,21 +431,22 @@ public class SkySystem {
             drop.setLocalTranslation(rainX[i], rainY[i], rainZ[i]);
             rainNode.attachChild(drop);
         }
-
-        rainNode.setCullHint(com.jme3.scene.Spatial.CullHint.Always); // hidden until rain
-        rootNode.attachChild(rainNode);
+        rainNode.setCullHint(com.jme3.scene.Spatial.CullHint.Always);
         rainNode.setShadowMode(com.jme3.renderer.queue.RenderQueue.ShadowMode.Off);
+        rootNode.attachChild(rainNode);
     }
 
-    // ── Sky colour constants ──────────────────────────────────────────────────
+    // ── Colour constants ──────────────────────────────────────────────────────
 
     private static final ColorRGBA NIGHT_SKY    = new ColorRGBA(0.02f, 0.02f, 0.08f, 1f);
     private static final ColorRGBA DAWN_SKY     = new ColorRGBA(0.60f, 0.35f, 0.18f, 1f);
     private static final ColorRGBA DAY_SKY      = new ColorRGBA(0.40f, 0.70f, 0.95f, 1f);
-    private static final ColorRGBA DUSK_SKY     = new ColorRGBA(0.08f, 0.04f, 0.20f, 1f); // dark indigo — goes directly to night
+    private static final ColorRGBA SUNSET_SKY   = new ColorRGBA(0.85f, 0.42f, 0.12f, 1f);
+    private static final ColorRGBA DUSK_SKY     = new ColorRGBA(0.08f, 0.04f, 0.20f, 1f);
     private static final ColorRGBA OVERCAST_SKY = new ColorRGBA(0.40f, 0.42f, 0.48f, 1f);
+    private static final ColorRGBA LIGHTNING_SKY = new ColorRGBA(0.90f, 0.93f, 1.00f, 1f);
 
-    // ── Interpolation helpers ─────────────────────────────────────────────────
+    // ── Helpers ───────────────────────────────────────────────────────────────
 
     private static ColorRGBA lerp(ColorRGBA a, ColorRGBA b, float t) {
         t = FastMath.clamp(t, 0f, 1f);
@@ -358,21 +454,19 @@ public class SkySystem {
             a.r + (b.r - a.r) * t,
             a.g + (b.g - a.g) * t,
             a.b + (b.b - a.b) * t,
-            1f
-        );
+            1f);
     }
 
     private static float lerp(float a, float b, float t) {
         return a + (b - a) * FastMath.clamp(t, 0f, 1f);
     }
 
-    /** Returns true during daylight hours (sun above horizon). */
-    public boolean isDay() {
-        return dayTime > 0.20f && dayTime < 0.80f;
-    }
+    // ── Public queries ────────────────────────────────────────────────────────
 
-    public boolean isNight()        { return dayTime < 0.20f || dayTime > 0.80f; }
-    public boolean isRaining()      { return weather == WeatherState.RAINY; }
-    public float getDayTime()       { return dayTime; }
-    public float getSunBrightness() { return sunBrightness; }
+    public boolean isDay()           { return dayTime > 0.20f && dayTime < 0.80f; }
+    public boolean isNight()         { return !isDay(); }
+    public boolean isRaining()       { return weather == WeatherState.RAINY
+                                           || weather == WeatherState.THUNDERSTORM; }
+    public float getDayTime()        { return dayTime; }
+    public float getSunBrightness()  { return sunBrightness; }
 }

@@ -2,6 +2,7 @@ package com.godlike.ui;
 
 import com.godlike.buildings.BuildingType;
 import com.godlike.input.ToolMode;
+import com.godlike.systems.ResourceSystem;
 import com.godlike.systems.ScoreSystem;
 import com.jme3.asset.AssetManager;
 import com.jme3.font.BitmapFont;
@@ -41,12 +42,15 @@ public class BuildMenu {
         new ColorRGBA(0.40f, 0.28f, 0.06f, 0.90f), // farm   — wheat brown
         new ColorRGBA(0.38f, 0.38f, 0.40f, 0.90f), // cutter — stone grey
         new ColorRGBA(0.48f, 0.30f, 0.08f, 0.90f), // carpenter — pine amber
+        new ColorRGBA(0.18f, 0.28f, 0.08f, 0.90f), // hunter hut — dark forest
+        new ColorRGBA(0.30f, 0.20f, 0.08f, 0.90f), // paddock — earthy brown
     };
 
     private final AssetManager assetManager;
     private final Node guiNode;
     private final Camera cam;
     private final ScoreSystem score;
+    private final ResourceSystem resources;
     private final Consumer<ToolMode> toolSetter;
     private final Runnable onClose;
 
@@ -61,11 +65,13 @@ public class BuildMenu {
     private final Material[] cardBorderMats = new Material[TYPES.length];
 
     public BuildMenu(AssetManager assetManager, Node guiNode, Camera cam,
-                     ScoreSystem score, Consumer<ToolMode> toolSetter, Runnable onClose) {
+                     ScoreSystem score, ResourceSystem resources,
+                     Consumer<ToolMode> toolSetter, Runnable onClose) {
         this.assetManager = assetManager;
         this.guiNode = guiNode;
         this.cam = cam;
         this.score = score;
+        this.resources = resources;
         this.toolSetter = toolSetter;
         this.onClose = onClose;
         buildPanel();
@@ -127,7 +133,8 @@ public class BuildMenu {
             float[] b = cardBounds[i];
             boolean hover = cursor.x >= b[0] && cursor.x <= b[0] + b[2]
                          && cursor.y >= b[1] && cursor.y <= b[1] + b[3];
-            boolean canAfford = score.getScore() >= TYPES[i].scoreCost;
+            boolean canAfford = score.getScore() >= TYPES[i].scoreCost
+                    && resources.canAfford(TYPES[i].woodCost, TYPES[i].stoneCost, 0);
             ColorRGBA base = CARD_COLORS[i];
             if (!canAfford) {
                 cardMats[i].setColor("Color", new ColorRGBA(0.15f, 0.10f, 0.10f, 0.88f));
@@ -220,6 +227,13 @@ public class BuildMenu {
                 new ColorRGBA(1.0f, 0.85f, 0.15f, 1f), 0.95f);
         parent.attachChild(costText);
 
+        // Wood + stone cost
+        String matStr = type.woodCost + " \u25a0 " + type.stoneCost + " \u25c6"; // ■ wood  ◆ stone
+        BitmapText matText = bitmapText(font, matStr,
+                cx + cw - 100f, cardY + CARD_H - 28f, 4f,
+                new ColorRGBA(0.70f, 0.90f, 0.55f, 1f), 0.78f);
+        parent.attachChild(matText);
+
         // Description (two lines, smaller)
         String[] lines = type.description.split("\n");
         for (int li = 0; li < lines.length; li++) {
@@ -241,6 +255,8 @@ public class BuildMenu {
             case FARM                -> ToolMode.BUILD_FARM;
             case STONECUTTER_HUT     -> ToolMode.BUILD_STONECUTTER;
             case CARPENTER_WORKSHOP  -> ToolMode.BUILD_CARPENTER;
+            case HUNTER_HUT          -> ToolMode.BUILD_HUNTER_HUT;
+            case PADDOCK             -> ToolMode.BUILD_PADDOCK;
         };
         toolSetter.accept(mode);
     }

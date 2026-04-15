@@ -4,6 +4,7 @@ import com.godlike.entities.AgeStage;
 import com.godlike.entities.Job;
 import com.godlike.entities.Villager;
 import com.godlike.entities.VillagerState;
+import com.jme3.math.Vector3f;
 import com.godlike.world.WorldMap;
 import com.jme3.asset.AssetManager;
 import com.jme3.material.Material;
@@ -19,6 +20,7 @@ import com.jme3.scene.shape.Sphere;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Renders villagers as colourful low-poly characters.
@@ -43,8 +45,12 @@ public class VillagerRenderer {
     private final WorldMap world;
 
     /** Called each time a villager's foot hits the ground (sign-change detection). */
-    private Runnable onFootstep;
-    public void setOnFootstep(Runnable cb) { this.onFootstep = cb; }
+    private Consumer<Villager> onFootstep;
+    public void setOnFootstep(Consumer<Villager> cb) { this.onFootstep = cb; }
+
+    /** Called when a hunter fires an arrow. */
+    private Runnable onBowShot;
+    public void setOnBowShot(Runnable cb) { this.onBowShot = cb; }
 
     /** Last job seen per villager — used to detect job changes and refresh colours. */
     private final Map<Villager, Job> lastJobMap = new HashMap<>();
@@ -56,10 +62,19 @@ public class VillagerRenderer {
     private final Map<Villager, Geometry[]> legMap = new HashMap<>();
     /** Job-tool accessory geometry per villager (hoe for farmer, axe for carpenter). */
     private final Map<Villager, Geometry> accessoryMap = new HashMap<>();
+    /** Hammer geometry — attached to every villager, only shown during BUILDING state. */
+    private final Map<Villager, Node> hammerMap = new HashMap<>();
     /** Running animation clock per villager (shared across animation states). */
     private final Map<Villager, float[]> buildAnimMap = new HashMap<>();
     /** Walk animation clock [timer, prevSign] per villager — sign change = footfall. */
     private final Map<Villager, float[]> walkAnimMap = new HashMap<>();
+
+    /** Belly-flop animation: [0]=elapsed time, [1]=captured facing angle (radians). */
+    private final Map<Villager, float[]> bellyFlopMap = new HashMap<>();
+
+    // ── Arrow state per hunter (flying arrow geometry) ─────────────────────────
+    // [geometry, startX, startY, startZ, targetX, targetY, targetZ, elapsed, duration, hit]
+    private final Map<Villager, Object[]> arrowMap = new HashMap<>();
 
     public VillagerRenderer(AssetManager assetManager, Node sceneNode,
                             TerrainRenderer terrainRenderer, WorldMap world) {
@@ -88,6 +103,12 @@ public class VillagerRenderer {
             legMap.put(v, new Geometry[]{legL, legR, footL, footR});
         Geometry acc = (Geometry) node.getChild("accessory");
         if (acc != null) accessoryMap.put(v, acc);
+
+        // Build hammer — hidden until BUILDING state
+        Node hammer = buildHammer();
+        hammer.setCullHint(Spatial.CullHint.Always);
+        node.attachChild(hammer);
+        hammerMap.put(v, hammer);
     }
 
     public void detach(Villager v) {
@@ -97,16 +118,21 @@ public class VillagerRenderer {
         armMap.remove(v);
         legMap.remove(v);
         accessoryMap.remove(v);
+        hammerMap.remove(v);
         buildAnimMap.remove(v);
         walkAnimMap.remove(v);
+        bellyFlopMap.remove(v);
+        // Remove any flying arrow
+        Object[] arrow = arrowMap.remove(v);
+        if (arrow != null) ((com.jme3.scene.Geometry) arrow[0]).removeFromParent();
     }
 
     public void update(Villager v, float tpf) {
         Node node = v.getSceneNode();
         if (node == null) return;
 
-        // Hide sleeping villagers (they're indoors)
-        if (v.getState() == VillagerState.SLEEPING) {
+        // Hide sleeping or mining villagers (they're indoors / underground)
+        if (v.getState() == VillagerState.SLEEPING || v.getState() == VillagerState.MINING) {
             node.setCullHint(Spatial.CullHint.Always);
             return;
         }
@@ -126,19 +152,68 @@ public class VillagerRenderer {
             if (wy < swimFloor) wy = swimFloor;
         }
         node.setLocalScale(scale);
-        node.setLocalTranslation(wx, wy + FOOT_OFFSET * scale, wz);
 
-        // Rotation: face the direction of movement
-        float[] prev = lastPos.get(v);
-        if (prev != null) {
-            float dx = v.getPosX() - prev[0];
-            float dz = v.getPosZ() - prev[1];
-            if (dx * dx + dz * dz > 0.0001f) {
-                float angle = FastMath.atan2(dx, dz);
-                node.setLocalRotation(new Quaternion().fromAngleAxis(angle, com.jme3.math.Vector3f.UNIT_Y));
+        // Belly flop: short hop → fast forward fall → slam belly-down
+        if (v.getState() == VillagerState.BELLY_FLOP) {
+            float[] bf = bellyFlopMap.get(v);
+            if (bf == null) {
+                float[] angles = node.getLocalRotation().toAngles(null);
+                bf = new float[]{ 0f, angles[1] };
+                bellyFlopMap.put(v, bf);
+            }
+            bf[0] += tpf;
+            float bt = bf[0];
+            float facingAngle = bf[1];
+
+            float FALL_PHASE = 0.38f; // total time to go from upright to flat
+            float LAND_Y     = 0.18f * scale;
+            float STAND_Y    = FOOT_OFFSET * scale;
+
+            Quaternion facing = new Quaternion().fromAngleAxis(facingAngle, Vector3f.UNIT_Y);
+            if (bt < FALL_PHASE) {
+                float nt = bt / FALL_PHASE; // 0 → 1
+                // Small quick hop — peaks early then drops fast
+                float arcY  = FastMath.sin(nt * FastMath.PI) * 0.28f;
+                float baseY = STAND_Y + (LAND_Y - STAND_Y) * nt;
+                node.setLocalTranslation(wx, wy + baseY + arcY, wz);
+                // Rotation accelerates hard at the end (cubic ease-in = gravity pull)
+                float tiltFraction = nt * nt * nt;
+                Quaternion tilt = new Quaternion().fromAngleAxis(FastMath.HALF_PI * tiltFraction, Vector3f.UNIT_X);
+                node.setLocalRotation(facing.mult(tilt));
+            } else {
+                // Slammed flat on belly
+                node.setLocalTranslation(wx, wy + LAND_Y, wz);
+                Quaternion tilt = new Quaternion().fromAngleAxis(FastMath.HALF_PI, Vector3f.UNIT_X);
+                node.setLocalRotation(facing.mult(tilt));
+            }
+        } else {
+            bellyFlopMap.remove(v);
+            node.setLocalTranslation(wx, wy + FOOT_OFFSET * scale, wz);
+            // Rotation: face the direction of movement
+            float facingOverride = v.getFacingAngle();
+            if (!Float.isNaN(facingOverride)) {
+                node.setLocalRotation(new Quaternion().fromAngleAxis(facingOverride, Vector3f.UNIT_Y));
+            } else {
+                float[] prev = lastPos.get(v);
+                if (prev != null) {
+                    float dx = v.getPosX() - prev[0];
+                    float dz = v.getPosZ() - prev[1];
+                    if (dx * dx + dz * dz > 0.0001f) {
+                        float angle = FastMath.atan2(dx, dz);
+                        node.setLocalRotation(new Quaternion().fromAngleAxis(angle, Vector3f.UNIT_Y));
+                    }
+                }
             }
         }
         lastPos.put(v, new float[]{v.getPosX(), v.getPosZ()});
+
+        // Handle pending arrow fire
+        if (v.isArrowPending()) {
+            spawnArrow(v, wx, wy + 0.5f, wz);
+            v.consumeArrow();
+            if (onBowShot != null) onBowShot.run();
+        }
+        updateArrow(v, tpf);
 
         // Arm + accessory animations
         Geometry[] arms = armMap.get(v);
@@ -148,12 +223,31 @@ public class VillagerRenderer {
             Job job = v.getJob();
 
             if (state == VillagerState.BUILDING) {
-                // Hammer swing: right arm drives the nail, left follows lightly
+                // Show hammer, hide job accessory while building
+                Node hammer = hammerMap.get(v);
+                if (hammer != null) hammer.setCullHint(Spatial.CullHint.Dynamic);
+                if (acc != null)    acc.setCullHint(Spatial.CullHint.Always);
+
                 float[] timer = buildAnimMap.computeIfAbsent(v, k -> new float[]{0f});
                 timer[0] += tpf;
-                float swing = (FastMath.sin(timer[0] * 10f) + 1f) / 2f;
-                arms[0].setLocalTranslation(-0.40f, -0.07f + (1f - swing) * 0.10f, -(1f - swing) * 0.09f);
-                arms[1].setLocalTranslation( 0.40f, -0.07f + swing * 0.28f,  swing * 0.20f);
+                // Fast asymmetric swing: linger briefly at top, snap down hard
+                // Negative X rotation = arm swings forward and down (toward viewer)
+                float raw   = (FastMath.sin(timer[0] * 14f - FastMath.HALF_PI) + 1f) / 2f;
+                float raise = (float) Math.pow(raw, 0.3f); // spend more time raised
+                // -10° = arm forward/down at impact, -110° = arm raised overhead (in front)
+                float angle = FastMath.DEG_TO_RAD * (-10f - raise * 100f);
+                com.jme3.math.Quaternion rot = new com.jme3.math.Quaternion();
+                rot.fromAngleAxis(angle, Vector3f.UNIT_X);
+                arms[1].setLocalRotation(rot);
+                arms[1].setLocalTranslation(0.40f, -0.07f, 0f);
+                // Left arm stays at rest
+                arms[0].setLocalRotation(com.jme3.math.Quaternion.IDENTITY);
+                arms[0].setLocalTranslation(-0.40f, -0.07f, 0f);
+                // Hammer follows arm rotation — positioned at end of arm (below pivot)
+                if (hammer != null) {
+                    hammer.setLocalRotation(rot);
+                    hammer.setLocalTranslation(0.40f, -0.07f, 0f);
+                }
 
             } else if (state == VillagerState.GATHERING && job == Job.CARPENTER) {
                 // Axe-chop: left arm (axe side) makes a big arc, right balances
@@ -192,6 +286,59 @@ public class VillagerRenderer {
                     if (job == Job.FARMER)    acc.setLocalTranslation( 0.46f, -0.08f + armY, 0.05f + armZ);
                 }
 
+            } else if (state == VillagerState.AIMING) {
+                // Hunter draws bow: left arm holds bow forward, right arm draws string back
+                float[] timer = buildAnimMap.computeIfAbsent(v, k -> new float[]{0f});
+                timer[0] += tpf;
+                float draw = FastMath.sin(timer[0] * 3f) * 0.03f; // subtle string tremble
+                arms[0].setLocalTranslation(-0.40f, 0.10f, -0.24f + draw); // left arm forward (holding bow)
+                arms[1].setLocalTranslation( 0.40f, 0.08f,  0.20f - draw); // right arm drawn back
+                if (acc != null && job == Job.HUNTER) {
+                    // Bow held vertically in front of hunter
+                    acc.setLocalTranslation(-0.10f, 0.10f, -0.28f);
+                }
+                // Also move string to match bow
+                Spatial bowString = node.getChild("bowString");
+                if (bowString != null) bowString.setLocalTranslation(-0.10f, 0.10f, -0.32f);
+
+            } else if (state == VillagerState.DRAGGING) {
+                // Hunter drags; both arms hang low and slightly back
+                float[] timer = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
+                float swingArm = FastMath.sin(timer[0] * WALK_HZ) * 0.08f;
+                arms[0].setLocalTranslation(-0.40f, -0.18f, -swingArm + 0.10f);
+                arms[1].setLocalTranslation( 0.40f, -0.18f,  swingArm + 0.10f);
+                if (acc != null && job == Job.HUNTER) {
+                    acc.setLocalTranslation(-0.46f, -0.18f, 0.10f);
+                }
+
+            } else if (state == VillagerState.CHASING) {
+                // Exaggerated run: arms pump wildly
+                float[] timer = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
+                float swingArm = FastMath.sin(timer[0] * WALK_HZ * 1.4f) * 0.28f;
+                arms[0].setLocalTranslation(-0.40f, -0.07f + Math.abs(swingArm) * 0.3f, -swingArm);
+                arms[1].setLocalTranslation( 0.40f, -0.07f + Math.abs(swingArm) * 0.3f,  swingArm);
+
+            } else if (state == VillagerState.CARRYING) {
+                // Arms raised above head, holding animal
+                arms[0].setLocalTranslation(-0.40f, 0.30f, -0.05f);
+                arms[1].setLocalTranslation( 0.40f, 0.30f, -0.05f);
+
+            } else if (state == VillagerState.BELLY_FLOP) {
+                float[] bf = bellyFlopMap.get(v);
+                float bt = bf != null ? bf[0] : 0f;
+                float FALL_PHASE = 0.38f;
+                if (bt < FALL_PHASE) {
+                    // Arms fling outward as body pitches forward
+                    float nt = bt / FALL_PHASE;
+                    float fling = nt * 0.22f;
+                    arms[0].setLocalTranslation(-0.40f, -0.07f + fling, -0.10f - fling);
+                    arms[1].setLocalTranslation( 0.40f, -0.07f + fling, -0.10f - fling);
+                } else {
+                    // Landed — arms splayed flat
+                    arms[0].setLocalTranslation(-0.40f, -0.07f, 0.12f);
+                    arms[1].setLocalTranslation( 0.40f, -0.07f, 0.12f);
+                }
+
             } else if (state == VillagerState.WALKING) {
                 // Arms counter-swing naturally while walking (opposite to legs)
                 float[] timer = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
@@ -206,12 +353,23 @@ public class VillagerRenderer {
             } else {
                 buildAnimMap.remove(v);
                 walkAnimMap.remove(v);
-                // Reset arms to rest
+                // Reset arms to rest (translation + rotation)
+                arms[0].setLocalRotation(com.jme3.math.Quaternion.IDENTITY);
+                arms[1].setLocalRotation(com.jme3.math.Quaternion.IDENTITY);
                 arms[0].setLocalTranslation(-0.40f, -0.07f, 0f);
                 arms[1].setLocalTranslation( 0.40f, -0.07f, 0f);
+                // Hide hammer, restore job accessory
+                Node hammer = hammerMap.get(v);
+                if (hammer != null) hammer.setCullHint(Spatial.CullHint.Always);
+                if (acc != null) acc.setCullHint(Spatial.CullHint.Dynamic);
                 if (acc != null) {
                     if (job == Job.CARPENTER)  acc.setLocalTranslation(-0.46f, -0.08f,  0f);
                     if (job == Job.FARMER)     acc.setLocalTranslation( 0.46f, -0.08f, 0.05f);
+                    if (job == Job.HUNTER)     acc.setLocalTranslation(-0.44f, 0.04f, -0.10f);
+                }
+                if (job == Job.HUNTER) {
+                    Spatial bowString = node.getChild("bowString");
+                    if (bowString != null) bowString.setLocalTranslation(-0.44f, 0.04f, -0.14f);
                 }
             }
         }
@@ -231,6 +389,21 @@ public class VillagerRenderer {
                 legs[2].setLocalTranslation(-0.13f, lLy - 0.13f, 0.10f);
                 legs[3].setLocalTranslation( 0.13f, lRy - 0.13f, 0.10f);
 
+            } else if (v.getState() == VillagerState.CHASING || v.getState() == VillagerState.DRAGGING
+                    || v.getState() == VillagerState.CARRYING) {
+                // Exaggerated or weighted walk cycle
+                float hz = v.getState() == VillagerState.CHASING ? WALK_HZ * 1.4f : WALK_HZ * 0.85f;
+                float amp = v.getState() == VillagerState.CHASING ? 0.24f : 0.14f;
+                float[] wt = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
+                wt[0] += tpf;
+                float swing = FastMath.sin(wt[0] * hz);
+                float lLz =  swing * amp;
+                float lRz = -swing * amp;
+                legs[0].setLocalTranslation(-0.13f, -0.50f, lLz);
+                legs[1].setLocalTranslation( 0.13f, -0.50f, lRz);
+                legs[2].setLocalTranslation(-0.13f, -0.65f, 0.02f + lLz);
+                legs[3].setLocalTranslation( 0.13f, -0.65f, 0.02f + lRz);
+
             } else if (v.getState() == VillagerState.WALKING) {
                 float[] wt = walkAnimMap.computeIfAbsent(v, k -> new float[]{0f, 0f});
                 wt[0] += tpf;
@@ -241,7 +414,7 @@ public class VillagerRenderer {
                 float prevSign = wt[1];
                 float curSign  = Math.signum(swing);
                 if (prevSign != 0 && prevSign != curSign && onFootstep != null) {
-                    onFootstep.run();
+                    onFootstep.accept(v);
                 }
                 wt[1] = curSign;
 
@@ -360,7 +533,19 @@ public class VillagerRenderer {
                 chisel.setLocalTranslation(0.46f, -0.06f, 0f);
                 node.attachChild(chisel);
             }
-            default -> {} // NONE, WOODCUTTER — no accessory
+            case HUNTER -> {
+                // Bow: vertical limb
+                ColorRGBA bowColor = new ColorRGBA(0.45f, 0.28f, 0.07f, 1f);
+                Geometry bow = geo("accessory", new Box(0.04f, 0.26f, 0.03f), bowColor);
+                bow.setLocalTranslation(-0.44f, 0.04f, -0.10f);
+                node.attachChild(bow);
+                // Bow string: thin vertical strip slightly in front of the limb
+                Geometry string = geo("bowString", new Box(0.006f, 0.22f, 0.006f),
+                        new ColorRGBA(0.85f, 0.82f, 0.70f, 1f));
+                string.setLocalTranslation(-0.44f, 0.04f, -0.14f);
+                node.attachChild(string);
+            }
+            default -> {} // NONE, WOODCUTTER, ANIMAL_FARMER — no accessory
         }
     }
 
@@ -393,27 +578,59 @@ public class VillagerRenderer {
     private static ColorRGBA bodyColor(Job job, boolean isChild) {
         if (isChild) return new ColorRGBA(1.00f, 0.88f, 0.18f, 1f); // bright yellow
         return switch (job) {
-            case NONE        -> new ColorRGBA(0.72f, 0.65f, 0.55f, 1f); // beige
-            case FARMER      -> new ColorRGBA(0.26f, 0.68f, 0.22f, 1f); // grass green
-            case STONECUTTER -> new ColorRGBA(0.60f, 0.60f, 0.65f, 1f); // stone gray
-            case WOODCUTTER  -> new ColorRGBA(0.42f, 0.26f, 0.10f, 1f); // bark brown
-            case CARPENTER   -> new ColorRGBA(0.82f, 0.50f, 0.14f, 1f); // amber orange
+            case NONE          -> new ColorRGBA(0.72f, 0.65f, 0.55f, 1f); // beige
+            case FARMER        -> new ColorRGBA(0.26f, 0.68f, 0.22f, 1f); // grass green
+            case STONECUTTER   -> new ColorRGBA(0.60f, 0.60f, 0.65f, 1f); // stone gray
+            case WOODCUTTER    -> new ColorRGBA(0.42f, 0.26f, 0.10f, 1f); // bark brown
+            case CARPENTER     -> new ColorRGBA(0.82f, 0.50f, 0.14f, 1f); // amber orange
+            case HUNTER        -> new ColorRGBA(0.36f, 0.48f, 0.22f, 1f); // forest green
+            case ANIMAL_FARMER -> new ColorRGBA(0.55f, 0.40f, 0.70f, 1f); // soft purple
         };
     }
 
     private static ColorRGBA hatColor(Job job, boolean isChild) {
         if (isChild) return new ColorRGBA(1.00f, 0.65f, 0.08f, 1f); // orange child hat
         return switch (job) {
-            case FARMER      -> new ColorRGBA(0.88f, 0.78f, 0.28f, 1f); // straw yellow
-            case CARPENTER   -> new ColorRGBA(0.30f, 0.17f, 0.05f, 1f); // dark wood cap
-            case STONECUTTER -> new ColorRGBA(0.48f, 0.48f, 0.54f, 1f); // stone gray cap
-            case WOODCUTTER  -> new ColorRGBA(0.38f, 0.20f, 0.07f, 1f); // bark cap
-            case NONE        -> new ColorRGBA(0.54f, 0.46f, 0.34f, 1f); // plain cap
+            case FARMER        -> new ColorRGBA(0.88f, 0.78f, 0.28f, 1f); // straw yellow
+            case CARPENTER     -> new ColorRGBA(0.30f, 0.17f, 0.05f, 1f); // dark wood cap
+            case STONECUTTER   -> new ColorRGBA(0.48f, 0.48f, 0.54f, 1f); // stone gray cap
+            case WOODCUTTER    -> new ColorRGBA(0.38f, 0.20f, 0.07f, 1f); // bark cap
+            case HUNTER        -> new ColorRGBA(0.22f, 0.32f, 0.12f, 1f); // dark green hood
+            case ANIMAL_FARMER -> new ColorRGBA(0.42f, 0.28f, 0.55f, 1f); // purple cap
+            case NONE          -> new ColorRGBA(0.54f, 0.46f, 0.34f, 1f); // plain cap
         };
     }
 
     private static ColorRGBA darken(ColorRGBA c, float f) {
         return new ColorRGBA(c.r * f, c.g * f, c.b * f, 1f);
+    }
+
+    // ── Hammer geometry ───────────────────────────────────────────────────────
+
+    /**
+     * Builds a hammer Node: dark-brown handle + iron-grey head at the striking end.
+     * The node pivot sits at the arm attachment point (same as armR's local origin),
+     * so when we copy armR's rotation the hammer swings with it.
+     * The handle extends downward (−Y) from the pivot, head at the bottom.
+     */
+    private Node buildHammer() {
+        Node hammer = new Node("hammer");
+
+        // Handle: thin vertical box; pivot is at top, tip is 0.35 below
+        Geometry handle = geo("hammerHandle",
+                new Box(0.030f, 0.175f, 0.030f),
+                new ColorRGBA(0.36f, 0.20f, 0.06f, 1f)); // dark wood
+        handle.setLocalTranslation(0f, -0.175f, 0f); // centre of box 0.175 below pivot
+        hammer.attachChild(handle);
+
+        // Head: wider flat box at the very bottom of the handle
+        Geometry head = geo("hammerHead",
+                new Box(0.090f, 0.055f, 0.055f),
+                new ColorRGBA(0.50f, 0.50f, 0.55f, 1f)); // iron grey
+        head.setLocalTranslation(0f, -0.385f, 0f); // just below handle end
+        hammer.attachChild(head);
+
+        return hammer;
     }
 
     // ── Mesh helpers ──────────────────────────────────────────────────────────
@@ -428,5 +645,74 @@ public class VillagerRenderer {
         Material m = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
         m.setColor("Color", color);
         return m;
+    }
+
+    // ── Arrow ─────────────────────────────────────────────────────────────────
+
+    private void spawnArrow(Villager v, float fromX, float fromY, float fromZ) {
+        // Remove any existing arrow for this villager
+        Object[] existing = arrowMap.remove(v);
+        if (existing != null) ((com.jme3.scene.Geometry) existing[0]).removeFromParent();
+
+        float mapHalf = world.getSize() / 2f;
+        float targetX = v.getArrowTargetX() - mapHalf;
+        float targetZ = v.getArrowTargetZ() - mapHalf;
+        float targetY = terrainRenderer.getHeightAt(targetX, targetZ) + 0.4f;
+
+        // Arrow geometry: thin box along Z axis
+        com.jme3.scene.Geometry arrow = geo("arrow",
+                new com.jme3.scene.shape.Box(0.02f, 0.02f, 0.25f),
+                new ColorRGBA(0.72f, 0.55f, 0.18f, 1f));
+        sceneNode.attachChild(arrow);
+
+        // Point arrow toward target
+        float dx = targetX - fromX;
+        float dy = targetY - fromY;
+        float dz = targetZ - fromZ;
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len > 0.001f) {
+            float yaw   = FastMath.atan2(dx, dz);
+            float pitch = -FastMath.atan2(dy, (float) Math.sqrt(dx * dx + dz * dz));
+            arrow.setLocalRotation(
+                    new Quaternion().fromAngles(pitch, yaw, 0f));
+        }
+        arrow.setLocalTranslation(fromX, fromY, fromZ);
+
+        float duration = v.isArrowHit() ? 0.4f : 0.6f; // hit = reaches animal; miss = flies past
+        arrowMap.put(v, new Object[]{arrow, fromX, fromY, fromZ, targetX, targetY, targetZ,
+                0f, duration, v.isArrowHit()});
+    }
+
+    private void updateArrow(Villager v, float tpf) {
+        Object[] arrow = arrowMap.get(v);
+        if (arrow == null) return;
+
+        com.jme3.scene.Geometry geo = (com.jme3.scene.Geometry) arrow[0];
+        float sx = (float) arrow[1], sy = (float) arrow[2], sz = (float) arrow[3];
+        float tx = (float) arrow[4], ty = (float) arrow[5], tz = (float) arrow[6];
+        float elapsed  = (float) arrow[7];
+        float duration = (float) arrow[8];
+        boolean hit    = (boolean) arrow[9];
+
+        elapsed += tpf;
+        arrow[7] = elapsed;
+
+        if (elapsed > duration + 0.3f) {
+            // Remove arrow
+            geo.removeFromParent();
+            arrowMap.remove(v);
+            return;
+        }
+
+        if (elapsed <= duration) {
+            float t = elapsed / duration;
+            // Slight arc (parabola) for the arrow flight
+            float arcY = hit ? FastMath.sin(t * FastMath.PI) * 0.3f : FastMath.sin(t * FastMath.PI) * 0.5f;
+            float cx = sx + (tx - sx) * t;
+            float cy = sy + (ty - sy) * t + arcY;
+            float cz = sz + (tz - sz) * t;
+            geo.setLocalTranslation(cx, cy, cz);
+        }
+        // After duration: arrow stays at target position briefly
     }
 }

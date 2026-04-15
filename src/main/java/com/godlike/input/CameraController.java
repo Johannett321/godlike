@@ -29,6 +29,25 @@ public class CameraController implements ActionListener, AnalogListener {
     private final Camera cam;
     private final InputManager input;
 
+    /** Returns terrain world-Y at a given (worldX, worldZ). Set from Main after terrain is built. */
+    private java.util.function.BiFunction<Float, Float, Float> terrainHeightFn;
+    /** Minimum gap between camera position and terrain surface. */
+    private static final float MIN_TERRAIN_CLEARANCE = 3f;
+
+    /**
+     * Returns the world-space terrain point currently under the mouse cursor,
+     * or null if the cursor isn't over terrain. Set from Main after terrain is built.
+     */
+    private java.util.function.Supplier<Vector3f> cursorTerrainHitFn;
+
+    public void setTerrainHeightFn(java.util.function.BiFunction<Float, Float, Float> fn) {
+        this.terrainHeightFn = fn;
+    }
+
+    public void setCursorTerrainHitFn(java.util.function.Supplier<Vector3f> fn) {
+        this.cursorTerrainHitFn = fn;
+    }
+
     // Orbit state
     private Vector3f pivot       = new Vector3f(0, 0, 0);
     private float    distance    = 50f;
@@ -101,7 +120,10 @@ public class CameraController implements ActionListener, AnalogListener {
             case "CamRight"   -> right   = isPressed;
             case "CamForward" -> forward = isPressed;
             case "CamBack"    -> back    = isPressed;
-            case "RightDrag"  -> rightDragging  = isPressed;
+            case "RightDrag"  -> {
+                rightDragging = isPressed;
+                if (isPressed) rePivotToCursor();
+            }
             case "MiddleDrag" -> middleDragging = isPressed;
         }
     }
@@ -167,12 +189,54 @@ public class CameraController implements ActionListener, AnalogListener {
         applyCamera();
     }
 
+    // ── Pivot re-centering ────────────────────────────────────────────────────
+
+    /**
+     * Moves the orbit pivot to the terrain point under the cursor (if any),
+     * keeping the camera in exactly the same position by recomputing distance,
+     * yaw, and pitch from the new pivot.
+     */
+    private void rePivotToCursor() {
+        if (cursorTerrainHitFn == null) return;
+        Vector3f hit = cursorTerrainHitFn.get();
+        if (hit == null) return;
+
+        // Camera stays put; recalculate orbit parameters around new pivot
+        Vector3f camPos = cam.getLocation();
+        Vector3f toPivot = camPos.subtract(hit); // pivot→cam direction from new pivot
+
+        float newDist = toPivot.length();
+        if (newDist < 0.01f) return;
+
+        pivot.set(hit);
+        distance   = newDist;
+        zoomTarget = newDist;
+        yaw        = FastMath.atan2(toPivot.x, toPivot.z);
+        float horizLen = FastMath.sqrt(toPivot.x * toPivot.x + toPivot.z * toPivot.z);
+        pitch      = clampPitch(FastMath.atan2(toPivot.y, horizLen));
+    }
+
     // ── Camera positioning ────────────────────────────────────────────────────
 
     private void applyCamera() {
         float x = pivot.x + distance * FastMath.sin(yaw) * FastMath.cos(pitch);
         float y = pivot.y + distance * FastMath.sin(pitch);
         float z = pivot.z + distance * FastMath.cos(yaw) * FastMath.cos(pitch);
+
+        // Clamp camera above terrain so it cannot clip into mountains
+        if (terrainHeightFn != null) {
+            float terrainY = terrainHeightFn.apply(x, z);
+            float minY = terrainY + MIN_TERRAIN_CLEARANCE;
+            if (y < minY) {
+                y = minY;
+                // Also push zoomTarget out so the next frame doesn't fight back in
+                float newDist = (y - pivot.y) / FastMath.sin(pitch);
+                if (newDist > distance) {
+                    distance    = newDist;
+                    zoomTarget  = Math.max(zoomTarget, newDist);
+                }
+            }
+        }
 
         cam.setLocation(new Vector3f(x, y, z));
         cam.lookAt(pivot, Vector3f.UNIT_Y);

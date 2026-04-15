@@ -3,8 +3,13 @@ package com.godlike.entities;
 import com.godlike.buildings.Building;
 import com.godlike.buildings.Farm;
 import com.godlike.buildings.House;
+import com.godlike.buildings.HunterHut;
+import com.godlike.buildings.Paddock;
+import com.godlike.entities.Animal;
+import com.godlike.entities.AnimalState;
 import com.godlike.render.TreeRenderer;
 import com.godlike.systems.ResourceSystem;
+import com.godlike.systems.AnimalSystem;
 import com.godlike.world.TileType;
 import com.godlike.world.WorldMap;
 
@@ -30,12 +35,52 @@ public class VillagerAI {
     private float workTimer = 0f;
     private float nextWanderTime = 3f;
     private boolean goingHome = false;
+    private int postWorkWanders = 0; // forced random wanders before returning to workplace
     private com.godlike.buildings.Building constructionSite = null;
     private Runnable onWoodDeposited;
+
+    // ── Hunter AI state ────────────────────────────────────────────────────────
+    private static final float AIM_DURATION        = 2.0f;
+    private static final float HIT_CHANCE          = 0.30f;
+    private static final float HUNT_COOLDOWN_MIN   = 18f;
+    private static final float HUNT_COOLDOWN_MAX   = 35f;
+    private static final float HUNT_SEARCH_RANGE   = 40f; // tile radius
+    private Animal huntTarget;
+    private Animal draggedAnimal;
+    private float  aimTimer = 0f;
+    private float  huntCooldown = 5f;
+    private int    huntDestX = -1, huntDestZ = -1; // last routed-to position
+    private java.util.function.Consumer<Animal> onAnimalKilled; // callback: fires with the killed animal on deposit
+
+    // ── Stonecutter AI state ───────────────────────────────────────────────────
+    private static final float MINE_DURATION_MIN    = 30f;
+    private static final float MINE_DURATION_MAX    = 60f;
+    private static final int   MINE_STONE_YIELD     = 2;
+    private static final float MINE_SEARCH_RANGE    = 80f;
+    private boolean miningReturningToHut = false;
+    private float   mineTimer = 0f;
+    private float   mineDuration = 45f;
+    private Runnable onStoneDeposited;
+
+    // ── Animal farmer AI state ─────────────────────────────────────────────────
+    private static final float BELLY_FLOP_DURATION  = 1.8f;
+    private static final float CATCH_CHANCE         = 0.55f;
+    private static final float FARMER_COOLDOWN_MIN  = 12f;
+    private static final float FARMER_COOLDOWN_MAX  = 22f;
+    private static final float CHASE_SPEED_MULT     = 1.6f;
+    private static final float CARRY_SPEED_MULT     = 0.7f;
+    private Animal chaseTarget;
+    private Animal carriedAnimal;
+    private float  bellyFlopTimer = 0f;
+    private float  farmerCooldown = 8f;
+    private Runnable onBellyFlop;
 
     public void setTreeRenderer(TreeRenderer tr) { this.treeRenderer = tr; }
     public void setNightFn(java.util.function.Supplier<Boolean> fn) { this.isNightFn = fn; }
     public void setOnWoodDeposited(Runnable cb) { this.onWoodDeposited = cb; }
+    public void setOnAnimalKilled(java.util.function.Consumer<Animal> cb) { this.onAnimalKilled = cb; }
+    public void setOnStoneDeposited(Runnable cb) { this.onStoneDeposited = cb; }
+    public void setOnBellyFlop(Runnable cb)     { this.onBellyFlop = cb; }
     /** Called when the target construction site is demolished externally. */
     public void clearConstructionSite() { constructionSite = null; }
 
@@ -54,6 +99,12 @@ public class VillagerAI {
             case GATHERING   -> updateGathering(v, tpf);
             case BUILDING    -> updateBuilding(v, tpf);
             case SOCIALIZING -> updateIdle(v, tpf);
+            case AIMING      -> updateAiming(v, tpf);
+            case DRAGGING    -> updateDragging(v, tpf);
+            case CHASING     -> updateChasing(v, tpf);
+            case BELLY_FLOP  -> updateBellyFlop(v, tpf);
+            case CARRYING    -> updateCarrying(v, tpf);
+            case MINING      -> updateMining(v, tpf);
         }
     }
 
@@ -70,11 +121,68 @@ public class VillagerAI {
             return;
         }
 
+        // Hunter: tick hunt cooldown; go hunt when ready
+        if (v.getJob() == Job.HUNTER && v.getAgeStage() == AgeStage.ADULT) {
+            huntCooldown -= tpf;
+            if (huntCooldown <= 0f) {
+                huntCooldown = HUNT_COOLDOWN_MIN + rng.nextFloat() * (HUNT_COOLDOWN_MAX - HUNT_COOLDOWN_MIN);
+                Animal target = findNearestWildAnimal(v);
+                if (target != null) {
+                    huntTarget = target;
+                    huntDestX = Math.round(target.getPosX());
+                    huntDestZ = Math.round(target.getPosZ());
+                    walkTo(v, huntDestX, huntDestZ);
+                    return;
+                }
+            }
+        }
+
+        // Animal farmer: tick farm cooldown; go catch when paddock needs animals
+        if (v.getJob() == Job.ANIMAL_FARMER && v.getAgeStage() == AgeStage.ADULT) {
+            Paddock paddock = (v.getWorkplace() instanceof Paddock p) ? p : null;
+            farmerCooldown -= tpf;
+            if (paddock != null && paddock.getAnimalCount() < Paddock.MAX_ANIMALS && farmerCooldown <= 0f) {
+                farmerCooldown = FARMER_COOLDOWN_MIN + rng.nextFloat() * (FARMER_COOLDOWN_MAX - FARMER_COOLDOWN_MIN);
+                Animal target = findNearestWildAnimal(v);
+                if (target != null) {
+                    chaseTarget = target;
+                    v.setSpeedMult(CHASE_SPEED_MULT);
+                    walkTo(v, Math.round(target.getPosX()), Math.round(target.getPosZ()));
+                    if (v.getState() == VillagerState.WALKING) {
+                        v.setState(VillagerState.CHASING);
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Stonecutter: head to dungeon or deposit stone at hut
+        if (v.getJob() == Job.STONECUTTER && v.getAgeStage() == AgeStage.ADULT) {
+            if (miningReturningToHut && v.getWorkplace() != null) {
+                walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
+                return;
+            }
+            int[] dungeon = findNearestDungeon(v.getTileX(), v.getTileZ());
+            if (dungeon != null) {
+                walkTo(v, dungeon[0], dungeon[1]);
+                return;
+            }
+        }
+
         v.setIdleTimer(v.getIdleTimer() + tpf);
 
         if (v.getIdleTimer() < nextWanderTime) return;
         v.setIdleTimer(0f);
         nextWanderTime = WANDER_INTERVAL_MIN + rng.nextFloat() * (WANDER_INTERVAL_MAX - WANDER_INTERVAL_MIN);
+
+        // After finishing work, wander freely for a few ticks before returning
+        if (postWorkWanders > 0) {
+            postWorkWanders--;
+            int tx = v.getTileX() + rng.nextInt(11) - 5;
+            int tz = v.getTileZ() + rng.nextInt(11) - 5;
+            walkTo(v, tx, tz);
+            return;
+        }
 
         // Adults with a workplace go to work
         if (v.getAgeStage() == AgeStage.ADULT && v.getWorkplace() != null) {
@@ -92,10 +200,10 @@ public class VillagerAI {
                 }
                 // No forest in range or storage full — fall through to wander
             } else if (v.getJob() == Job.FARMER) {
-                // Always go to farm when field is EMPTY; only skip if food full AND not empty
+                // Go to farm when there is work to do: EMPTY (plant) or READY (harvest).
+                // Only stay away while crop is actively GROWING and food is sufficient.
                 if (v.getWorkplace() instanceof Farm farm) {
-                    boolean fieldEmpty = farm.getCropState() == Farm.CropState.EMPTY;
-                    if (fieldEmpty || resources.getFood() < 100) {
+                    if (farm.getCropState() != Farm.CropState.GROWING || resources.getFood() < 100) {
                         walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
                         return;
                     }
@@ -103,7 +211,7 @@ public class VillagerAI {
                     walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
                     return;
                 }
-            } else {
+            } else if (v.getJob() != Job.STONECUTTER) {
                 walkTo(v, v.getWorkplace().getTileX(), v.getWorkplace().getTileZ());
                 return;
             }
@@ -147,6 +255,33 @@ public class VillagerAI {
             }
         }
 
+        // Hunter: re-target as animal moves
+        if (v.getJob() == Job.HUNTER && huntTarget != null
+                && huntTarget.getState() == AnimalState.WANDERING) {
+            int tx = Math.round(huntTarget.getPosX());
+            int tz = Math.round(huntTarget.getPosZ());
+            // Check proximity — switch to AIMING
+            float dx2 = v.getPosX() - huntTarget.getPosX();
+            float dz2 = v.getPosZ() - huntTarget.getPosZ();
+            if (dx2 * dx2 + dz2 * dz2 < 3f * 3f) {
+                v.setState(VillagerState.AIMING);
+                aimTimer = 0f;
+                return;
+            }
+            // Re-path only when animal has moved far from the current destination
+            if (!v.hasPath() || Math.abs(huntDestX - tx) + Math.abs(huntDestZ - tz) > 3) {
+                walkTo(v, tx, tz);
+                huntDestX = tx;
+                huntDestZ = tz;
+            }
+        }
+
+        // Chasing: animal farmer chasing a wild animal directly
+        if (v.getJob() == Job.ANIMAL_FARMER && v.getState() == VillagerState.CHASING
+                && chaseTarget != null) {
+            // handled by updateChasing — but set CHASING after walkTo sets WALKING
+        }
+
         boolean arrived = v.stepAlongPath(tpf);
         if (!arrived) return;
 
@@ -162,6 +297,28 @@ public class VillagerAI {
                 // Arrived at (or near) a forest tile — start gathering
                 v.setState(VillagerState.GATHERING);
                 workTimer = 0f;
+            }
+            return;
+        }
+
+        // Stonecutter-specific arrival logic
+        if (v.getJob() == Job.STONECUTTER) {
+            if (miningReturningToHut) {
+                // Depositing stone at hut
+                resources.addStone(MINE_STONE_YIELD);
+                if (onStoneDeposited != null) onStoneDeposited.run();
+                miningReturningToHut = false;
+                v.setState(VillagerState.IDLE);
+            } else {
+                // Arrived at dungeon — enter mining state
+                var tile = world.getTile(v.getTileX(), v.getTileZ());
+                if (tile != null && tile.isDungeon()) {
+                    v.setState(VillagerState.MINING);
+                    mineTimer = 0f;
+                    mineDuration = MINE_DURATION_MIN + rng.nextFloat() * (MINE_DURATION_MAX - MINE_DURATION_MIN);
+                } else {
+                    v.setState(VillagerState.IDLE);
+                }
             }
             return;
         }
@@ -226,6 +383,7 @@ public class VillagerAI {
         workTimer += tpf;
         if (workTimer >= WORK_DURATION) {
             workTimer = 0f;
+            postWorkWanders = 2 + rng.nextInt(3); // wander 2–4 times before going back
             v.setState(VillagerState.IDLE);
         }
     }
@@ -256,6 +414,22 @@ public class VillagerAI {
         }
     }
 
+    private void updateMining(Villager v, float tpf) {
+        mineTimer += tpf;
+        if (mineTimer >= mineDuration) {
+            mineTimer = 0f;
+            // Emerge from dungeon and head back to deposit stone
+            miningReturningToHut = true;
+            Building wp = v.getWorkplace();
+            if (wp != null) {
+                walkTo(v, wp.getTileX(), wp.getTileZ());
+            } else {
+                miningReturningToHut = false;
+                v.setState(VillagerState.IDLE);
+            }
+        }
+    }
+
     private void updateBuilding(Villager v, float tpf) {
         if (constructionSite == null || constructionSite.isConstructed()) {
             constructionSite = null;
@@ -269,9 +443,17 @@ public class VillagerAI {
             walkTo(v, constructionSite.getTileX(), constructionSite.getTileZ());
             return;
         }
+        // Face toward the construction site while building
+        float dx = constructionSite.getTileX() - v.getPosX();
+        float dz = constructionSite.getTileZ() - v.getPosZ();
+        if (dx * dx + dz * dz > 0.01f) {
+            v.setFacingAngle(com.jme3.math.FastMath.atan2(dx, dz));
+        }
+
         constructionSite.tickConstruction(tpf);
         if (constructionSite.isConstructed()) {
             constructionSite = null;
+            v.clearFacingAngle();
             v.setState(VillagerState.IDLE);
         }
     }
@@ -282,6 +464,192 @@ public class VillagerAI {
             workTimer = 0f;
             v.setState(VillagerState.IDLE);
         }
+    }
+
+    // ── Hunter state handlers ─────────────────────────────────────────────────
+
+    private void updateAiming(Villager v, float tpf) {
+        aimTimer += tpf;
+        if (aimTimer >= AIM_DURATION) {
+            // Resolve the shot
+            boolean hit = huntTarget != null
+                    && huntTarget.getState() != AnimalState.DEAD
+                    && rng.nextFloat() < HIT_CHANCE;
+
+            float targetX = huntTarget != null ? huntTarget.getPosX() : v.getPosX();
+            float targetZ = huntTarget != null ? huntTarget.getPosZ() : v.getPosZ();
+            v.fireArrow(targetX, targetZ, hit);
+
+            if (hit && huntTarget != null) {
+                huntTarget.setState(AnimalState.BEING_DRAGGED);
+                huntTarget.setAttachedVillager(v);
+                draggedAnimal = huntTarget;
+                huntTarget = null;
+                // Walk to nearest walkable tile beside where animal is
+                v.setSpeedMult(0.8f);
+                Building wp = v.getWorkplace();
+                if (wp instanceof HunterHut) {
+                    walkTo(v, wp.getTileX(), wp.getTileZ());
+                    if (v.getState() == VillagerState.WALKING) {
+                        v.setState(VillagerState.DRAGGING);
+                    }
+                } else {
+                    v.setState(VillagerState.IDLE);
+                }
+            } else {
+                // Miss — make animal flee
+                if (huntTarget != null) {
+                    AnimalSystem.triggerFlee(huntTarget, v.getPosX(), v.getPosZ());
+                }
+                huntTarget = null;
+                v.setState(VillagerState.IDLE);
+            }
+        }
+    }
+
+    private void updateDragging(Villager v, float tpf) {
+        // Keep dragged animal attached; detect arrival at hut
+        if (draggedAnimal != null) {
+            draggedAnimal.setPosX(v.getPosX());
+            draggedAnimal.setPosZ(v.getPosZ());
+        }
+        boolean arrived = v.stepAlongPath(tpf);
+        if (!arrived) return;
+
+        Building wp = v.getWorkplace();
+        boolean nearHut = wp instanceof HunterHut
+                && Math.abs(v.getTileX() - wp.getTileX()) <= 3
+                && Math.abs(v.getTileZ() - wp.getTileZ()) <= 3;
+        if (nearHut) {
+            resources.addFood(3);
+            if (draggedAnimal != null) {
+                draggedAnimal.setAttachedVillager(null);
+                Animal toRemove = draggedAnimal;
+                draggedAnimal = null;
+                if (onAnimalKilled != null) onAnimalKilled.accept(toRemove);
+            }
+            v.setSpeedMult(1.0f);
+            v.setState(VillagerState.IDLE);
+        } else if (wp != null) {
+            // Arrived somewhere but not near hut — re-route
+            walkTo(v, wp.getTileX(), wp.getTileZ());
+            if (v.getState() == VillagerState.WALKING) v.setState(VillagerState.DRAGGING);
+        }
+    }
+
+    // ── Animal farmer state handlers ──────────────────────────────────────────
+
+    private void updateChasing(Villager v, float tpf) {
+        if (chaseTarget == null || chaseTarget.getState() == AnimalState.DEAD
+                || chaseTarget.getState() == AnimalState.BEING_CARRIED
+                || chaseTarget.getState() == AnimalState.IN_FARM) {
+            chaseTarget = null;
+            v.setSpeedMult(1.0f);
+            v.setState(VillagerState.IDLE);
+            return;
+        }
+
+        // Move directly toward the animal (bypasses pathfinding — "funny chase")
+        float dx = chaseTarget.getPosX() - v.getPosX();
+        float dz = chaseTarget.getPosZ() - v.getPosZ();
+        float distSq = dx * dx + dz * dz;
+
+        if (distSq < 2f * 2f) {
+            // Close enough — belly flop!
+            v.setState(VillagerState.BELLY_FLOP);
+            bellyFlopTimer = 0f;
+            return;
+        }
+
+        // Keep updating path toward animal
+        if (!v.hasPath() || rng.nextFloat() < 0.05f) {
+            walkTo(v, Math.round(chaseTarget.getPosX()), Math.round(chaseTarget.getPosZ()));
+            if (v.getState() == VillagerState.WALKING) v.setState(VillagerState.CHASING);
+        }
+        v.stepAlongPath(tpf);
+    }
+
+    private void updateBellyFlop(Villager v, float tpf) {
+        if (bellyFlopTimer == 0f && onBellyFlop != null) onBellyFlop.run();
+        bellyFlopTimer += tpf;
+        if (bellyFlopTimer >= BELLY_FLOP_DURATION) {
+            if (chaseTarget != null
+                    && (chaseTarget.getState() == AnimalState.WANDERING
+                        || chaseTarget.getState() == AnimalState.FLEEING)) {
+                // Check if still close enough
+                float dx = chaseTarget.getPosX() - v.getPosX();
+                float dz = chaseTarget.getPosZ() - v.getPosZ();
+                float distSq = dx * dx + dz * dz;
+                boolean caught = distSq < 3f * 3f && rng.nextFloat() < CATCH_CHANCE;
+                if (caught) {
+                    chaseTarget.setState(AnimalState.BEING_CARRIED);
+                    chaseTarget.setAttachedVillager(v);
+                    carriedAnimal = chaseTarget;
+                    chaseTarget = null;
+                    v.setSpeedMult(CARRY_SPEED_MULT);
+                    v.setState(VillagerState.CARRYING);
+                    Building wp = v.getWorkplace();
+                    if (wp != null) {
+                        walkTo(v, wp.getTileX(), wp.getTileZ());
+                        if (v.getState() == VillagerState.WALKING) v.setState(VillagerState.CARRYING);
+                    } else {
+                        v.setState(VillagerState.IDLE);
+                    }
+                    return;
+                }
+            }
+            // Miss — get up confused, go idle
+            chaseTarget = null;
+            v.setSpeedMult(1.0f);
+            v.setState(VillagerState.IDLE);
+        }
+    }
+
+    private void updateCarrying(Villager v, float tpf) {
+        // Keep carried animal above villager head
+        if (carriedAnimal != null) {
+            carriedAnimal.setPosX(v.getPosX());
+            carriedAnimal.setPosZ(v.getPosZ());
+        }
+        boolean arrived = v.stepAlongPath(tpf);
+        if (!arrived) return;
+
+        Building wp = v.getWorkplace();
+        boolean nearPaddock = wp instanceof Paddock
+                && Math.abs(v.getTileX() - wp.getTileX()) <= 2
+                && Math.abs(v.getTileZ() - wp.getTileZ()) <= 2;
+        if (nearPaddock) {
+            if (carriedAnimal != null) {
+                Paddock paddock = (Paddock) wp;
+                carriedAnimal.setAttachedVillager(null);
+                carriedAnimal.setState(AnimalState.IN_FARM);
+                carriedAnimal.setPosX(wp.getTileX());
+                carriedAnimal.setPosZ(wp.getTileZ());
+                paddock.addAnimal(carriedAnimal);
+                carriedAnimal = null;
+            }
+            v.setSpeedMult(1.0f);
+            v.setState(VillagerState.IDLE);
+        }
+    }
+
+    // ── Animal search helpers ─────────────────────────────────────────────────
+
+    /** Finds the nearest wild (WANDERING or FLEEING) animal within HUNT_SEARCH_RANGE. */
+    private Animal findNearestWildAnimal(Villager v) {
+        Animal best = null;
+        float bestDistSq = HUNT_SEARCH_RANGE * HUNT_SEARCH_RANGE;
+        for (Animal a : world.getAnimals()) {
+            if (a.getState() != AnimalState.WANDERING && a.getState() != AnimalState.FLEEING) continue;
+            float dx = a.getPosX() - v.getPosX();
+            float dz = a.getPosZ() - v.getPosZ();
+            float distSq = dx * dx + dz * dz;
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq;
+                best = a;
+            }
+        }
+        return best;
     }
 
     // ── Pathfinding ───────────────────────────────────────────────────────────
@@ -397,6 +765,29 @@ public class VillagerAI {
             if (!b.isConstructed() && b.getBuilder() == null) return b;
         }
         return null;
+    }
+
+    /** Finds the nearest DUNGEON tile within MINE_SEARCH_RANGE tiles. */
+    private int[] findNearestDungeon(int cx, int cz) {
+        int size = world.getSize();
+        int searchR = (int) MINE_SEARCH_RANGE;
+        int bestDist = Integer.MAX_VALUE;
+        int[] best = null;
+        for (int dx = -searchR; dx <= searchR; dx++) {
+            for (int dz = -searchR; dz <= searchR; dz++) {
+                int nx = cx + dx, nz = cz + dz;
+                if (nx < 0 || nx >= size || nz < 0 || nz >= size) continue;
+                var tile = world.getTile(nx, nz);
+                if (tile != null && tile.isDungeon()) {
+                    int dist = Math.abs(dx) + Math.abs(dz);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        best = new int[]{nx, nz};
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     /** Finds the nearest FOREST tile within 50 tiles (Manhattan distance). */

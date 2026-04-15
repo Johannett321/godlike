@@ -4,8 +4,13 @@ import com.godlike.buildings.Building;
 import com.godlike.buildings.BuildingType;
 import com.godlike.buildings.CarpenterWorkshop;
 import com.godlike.buildings.Farm;
+import com.godlike.buildings.HunterHut;
+import com.godlike.buildings.Paddock;
 import com.godlike.world.WorldMap;
 import com.jme3.asset.AssetManager;
+import com.jme3.effect.ParticleEmitter;
+import com.jme3.effect.ParticleMesh;
+import com.jme3.effect.shapes.EmitterSphereShape;
 import com.jme3.material.Material;
 import com.jme3.material.RenderState;
 import com.jme3.math.ColorRGBA;
@@ -35,6 +40,11 @@ public class BuildingRenderer {
     private Node ghostNode;
     private Material ghostMat;
 
+    /** Optional callback fired when any building finishes construction. */
+    private Consumer<Building> onConstructed;
+
+    public void setOnConstructed(Consumer<Building> cb) { this.onConstructed = cb; }
+
     public BuildingRenderer(AssetManager assetManager, Node sceneNode,
                             TerrainRenderer terrainRenderer, int mapSize) {
         this.assetManager = assetManager;
@@ -54,6 +64,8 @@ public class BuildingRenderer {
             b.setOnConstructedCallback(() -> {
                 buildingNode.detachAllChildren();
                 populateNode(b, buildingNode);
+                spawnConstructionBurst(buildingNode);
+                if (onConstructed != null) onConstructed.accept(b);
             });
         }
     }
@@ -94,6 +106,10 @@ public class BuildingRenderer {
             attachStonecutterHut(node);
         } else if (b.getType() == BuildingType.CARPENTER_WORKSHOP) {
             attachCarpenterWorkshop(node, (CarpenterWorkshop) b);
+        } else if (b.getType() == BuildingType.HUNTER_HUT) {
+            attachHunterHut(node);
+        } else if (b.getType() == BuildingType.PADDOCK) {
+            attachPaddock(node);
         }
     }
 
@@ -142,6 +158,8 @@ public class BuildingRenderer {
             case FARM                -> new ColorRGBA(0.72f, 0.48f, 0.22f, 1f);
             case STONECUTTER_HUT     -> new ColorRGBA(0.65f, 0.65f, 0.65f, 1f);
             case CARPENTER_WORKSHOP  -> new ColorRGBA(0.65f, 0.42f, 0.18f, 1f);
+            case HUNTER_HUT          -> new ColorRGBA(0.32f, 0.45f, 0.20f, 1f);
+            case PADDOCK             -> new ColorRGBA(0.58f, 0.40f, 0.18f, 1f);
         };
         ColorRGBA startColor = new ColorRGBA(0.55f, 0.38f, 0.12f, 1f); // raw wood
 
@@ -358,6 +376,70 @@ public class BuildingRenderer {
         });
     }
 
+    private void attachHunterHut(Node node) {
+        // Rustic forest hut — dark green with rough stone
+        Geometry hut = box(0.38f, 0.36f, 0.42f, new ColorRGBA(0.32f, 0.45f, 0.20f, 1f), "hut");
+        hut.setLocalTranslation(0, 0.36f, 0);
+        node.attachChild(hut);
+
+        // Low thatched roof — darker green
+        Geometry roof = box(0.46f, 0.14f, 0.50f, new ColorRGBA(0.22f, 0.30f, 0.10f, 1f), "roof");
+        roof.setLocalTranslation(0, 0.82f, 0);
+        node.attachChild(roof);
+
+        // Antler trophy above door (two small sticks)
+        Geometry antlerL = box(0.02f, 0.12f, 0.02f, new ColorRGBA(0.70f, 0.58f, 0.32f, 1f), "antlerL");
+        antlerL.setLocalTranslation(-0.10f, 0.76f, 0.43f);
+        node.attachChild(antlerL);
+        Geometry antlerR = box(0.02f, 0.12f, 0.02f, new ColorRGBA(0.70f, 0.58f, 0.32f, 1f), "antlerR");
+        antlerR.setLocalTranslation(0.10f, 0.76f, 0.43f);
+        node.attachChild(antlerR);
+
+        // Quiver of arrows beside door
+        Geometry quiver = box(0.05f, 0.22f, 0.05f, new ColorRGBA(0.48f, 0.30f, 0.10f, 1f), "quiver");
+        quiver.setLocalTranslation(0.46f, 0.30f, 0.25f);
+        node.attachChild(quiver);
+    }
+
+    private void attachPaddock(Node node) {
+        // Dirt floor
+        Geometry floor = box(0.90f, 0.04f, 0.90f, new ColorRGBA(0.52f, 0.35f, 0.18f, 1f), "floor");
+        floor.setLocalTranslation(0, 0.04f, 0);
+        node.attachChild(floor);
+
+        // Fence posts and rails (4 sides)
+        ColorRGBA postCol = new ColorRGBA(0.58f, 0.40f, 0.18f, 1f);
+        ColorRGBA railCol = new ColorRGBA(0.65f, 0.48f, 0.22f, 1f);
+
+        // Posts at corners
+        float[] px = {-0.85f, 0.85f, -0.85f, 0.85f};
+        float[] pz = {-0.85f, -0.85f, 0.85f, 0.85f};
+        for (int i = 0; i < 4; i++) {
+            Geometry post = box(0.04f, 0.22f, 0.04f, postCol, "post_" + i);
+            post.setLocalTranslation(px[i], 0.26f, pz[i]);
+            node.attachChild(post);
+        }
+
+        // Rails: front, back, left, right
+        Geometry railFront = box(0.90f, 0.03f, 0.03f, railCol, "railF");
+        railFront.setLocalTranslation(0, 0.38f, 0.86f);
+        node.attachChild(railFront);
+        Geometry railBack = box(0.90f, 0.03f, 0.03f, railCol, "railB");
+        railBack.setLocalTranslation(0, 0.38f, -0.86f);
+        node.attachChild(railBack);
+        Geometry railLeft = box(0.03f, 0.03f, 0.86f, railCol, "railL");
+        railLeft.setLocalTranslation(-0.86f, 0.38f, 0);
+        node.attachChild(railLeft);
+        Geometry railRight = box(0.03f, 0.03f, 0.86f, railCol, "railR");
+        railRight.setLocalTranslation(0.86f, 0.38f, 0);
+        node.attachChild(railRight);
+
+        // Small barn in corner
+        Geometry barn = box(0.28f, 0.30f, 0.28f, new ColorRGBA(0.65f, 0.40f, 0.18f, 1f), "barn");
+        barn.setLocalTranslation(-0.62f, 0.34f, -0.62f);
+        node.attachChild(barn);
+    }
+
     // ── Ghost preview ─────────────────────────────────────────────────────────
 
     /**
@@ -424,6 +506,15 @@ public class BuildingRenderer {
                 ghostBox(node,  0f, 0.96f,  0f, 0.52f, 0.16f, 0.52f); // roof
                 ghostBox(node, 0.52f, 0.38f, 0.25f, 0.04f, 0.28f, 0.04f); // axe handle
             }
+            case HUNTER_HUT -> {
+                ghostBox(node,  0f, 0.36f,  0f, 0.38f, 0.36f, 0.42f); // hut
+                ghostBox(node,  0f, 0.82f,  0f, 0.46f, 0.14f, 0.50f); // roof
+            }
+            case PADDOCK -> {
+                ghostBox(node,  0f, 0.06f,  0f, 0.90f, 0.06f, 0.90f); // floor
+                ghostBox(node,  0f, 0.28f,  0.9f, 0.90f, 0.04f, 0.04f); // fence front
+                ghostBox(node,  0f, 0.28f, -0.9f, 0.90f, 0.04f, 0.04f); // fence back
+            }
         }
     }
 
@@ -446,5 +537,44 @@ public class BuildingRenderer {
         mat.setColor("Color", color);
         geo.setMaterial(mat);
         return geo;
+    }
+
+    // ── Construction burst ────────────────────────────────────────────────────
+
+    /**
+     * Spawns a one-shot particle burst at the building's position to celebrate
+     * construction completion. Gold star-like sparks shoot upward and fade out.
+     * The emitter removes itself from the scene after the particles die.
+     */
+    private void spawnConstructionBurst(Node buildingNode) {
+        Material mat = new Material(assetManager, "Common/MatDefs/Misc/Particle.j3md");
+        mat.setTexture("Texture", assetManager.loadTexture("Common/Textures/dot.png"));
+        mat.getAdditionalRenderState().setDepthWrite(false);
+
+        ParticleEmitter emitter = new ParticleEmitter("constructBurst", ParticleMesh.Type.Triangle, 40);
+        emitter.setMaterial(mat);
+        emitter.setStartColor(new ColorRGBA(1.0f, 0.88f, 0.20f, 1.0f));  // bright gold
+        emitter.setEndColor(  new ColorRGBA(1.0f, 0.50f, 0.05f, 0.0f));  // orange, fully transparent
+        emitter.setStartSize(0.18f);
+        emitter.setEndSize(0.04f);
+        emitter.setGravity(0f, 4f, 0f);
+        emitter.setLowLife(0.6f);
+        emitter.setHighLife(1.1f);
+        emitter.getParticleInfluencer().setInitialVelocity(new Vector3f(0f, 5f, 0f));
+        emitter.getParticleInfluencer().setVelocityVariation(1.0f);
+        emitter.setShape(new EmitterSphereShape(Vector3f.ZERO, 0.4f));
+        emitter.setNumParticles(40);
+        emitter.setParticlesPerSec(0);   // no continuous emission
+        emitter.setLocalTranslation(0f, 1.0f, 0f); // slightly above ground
+
+        buildingNode.attachChild(emitter);
+        emitter.emitAllParticles();      // fire the burst immediately
+
+        // Detach the emitter after all particles have had time to die
+        new java.util.Timer(true).schedule(new java.util.TimerTask() {
+            @Override public void run() {
+                emitter.removeFromParent();
+            }
+        }, 1500);
     }
 }

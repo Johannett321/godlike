@@ -260,11 +260,13 @@ public class HUD {
         Villager v = selectedVillager;
 
         String job = switch (v.getJob()) {
-            case NONE        -> "Unemployed";
-            case FARMER      -> "Farmer";
-            case STONECUTTER -> "Stonecutter";
-            case WOODCUTTER  -> "Woodcutter";
-            case CARPENTER   -> "Carpenter";
+            case NONE          -> "Unemployed";
+            case FARMER        -> "Farmer";
+            case STONECUTTER   -> "Stonecutter";
+            case WOODCUTTER    -> "Woodcutter";
+            case CARPENTER     -> "Carpenter";
+            case HUNTER        -> "Hunter";
+            case ANIMAL_FARMER -> "Animal Farmer";
         };
         String state = switch (v.getState()) {
             case IDLE        -> "Wandering";
@@ -274,6 +276,12 @@ public class HUD {
             case SOCIALIZING -> "Socializing";
             case GATHERING   -> "Chopping wood";
             case BUILDING    -> "Constructing";
+            case AIMING      -> "Aiming bow";
+            case DRAGGING    -> "Dragging prey";
+            case CHASING     -> "Chasing animal";
+            case BELLY_FLOP  -> "Belly flopped!";
+            case CARRYING    -> "Carrying animal";
+            case MINING      -> "Mining in dungeon";
         };
         String home = v.getHome() != null ? "Yes" : "No home";
         String age  = v.getAgeStage().name().charAt(0)

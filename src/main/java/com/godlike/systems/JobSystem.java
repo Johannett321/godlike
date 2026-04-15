@@ -3,6 +3,8 @@ package com.godlike.systems;
 import com.godlike.buildings.Building;
 import com.godlike.buildings.CarpenterWorkshop;
 import com.godlike.buildings.Farm;
+import com.godlike.buildings.HunterHut;
+import com.godlike.buildings.Paddock;
 import com.godlike.buildings.StonecutterHut;
 import com.godlike.entities.AgeStage;
 import com.godlike.entities.Job;
@@ -50,7 +52,8 @@ public class JobSystem {
     private Building findOpenWorkplace() {
         for (Building b : world.getBuildings()) {
             if (!b.isConstructed()) continue; // can't work in an unfinished building
-            if ((b instanceof Farm || b instanceof StonecutterHut || b instanceof CarpenterWorkshop)
+            if ((b instanceof Farm || b instanceof StonecutterHut || b instanceof CarpenterWorkshop
+                    || b instanceof HunterHut || b instanceof Paddock)
                     && b.hasRoom()) {
                 return b;
             }
@@ -61,8 +64,10 @@ public class JobSystem {
     private void assignJob(Villager v, Building b) {
         v.setWorkplace(b);
         b.getOccupants().add(v);
-        if (b instanceof Farm)                  v.setJob(Job.FARMER);
-        else if (b instanceof StonecutterHut)   v.setJob(Job.STONECUTTER);
+        if (b instanceof Farm)                   v.setJob(Job.FARMER);
+        else if (b instanceof StonecutterHut)    v.setJob(Job.STONECUTTER);
         else if (b instanceof CarpenterWorkshop) v.setJob(Job.CARPENTER);
+        else if (b instanceof HunterHut)         v.setJob(Job.HUNTER);
+        else if (b instanceof Paddock)           v.setJob(Job.ANIMAL_FARMER);
     }
 }
