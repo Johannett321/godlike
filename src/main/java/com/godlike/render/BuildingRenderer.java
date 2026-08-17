@@ -57,6 +57,10 @@ public class BuildingRenderer {
     private final Map<Fireplace, Material>   fireGlowMats   = new HashMap<>();
     /** Base alpha for the glow halo (0 = off, up to ~0.08 when fully lit). */
     private final Map<Fireplace, Float>      fireGlowBase   = new HashMap<>();
+    /** Visible solid flame box per fireplace — flickered like house torch flames. */
+    private final Map<Fireplace, Geometry>   fireFlameBoxes = new HashMap<>();
+    /** Material for the solid flame box (flickered in updateFireLights). */
+    private final Map<Fireplace, Material>   fireFlameBoxMats = new HashMap<>();
     private float flickerTime = 0f;
 
     public void setOnConstructed(Consumer<Building> cb) { this.onConstructed = cb; }
@@ -94,6 +98,8 @@ public class BuildingRenderer {
             fireBaseRadius.remove(fp);
             fireGlowMats.remove(fp);
             fireGlowBase.remove(fp);
+            fireFlameBoxes.remove(fp);
+            fireFlameBoxMats.remove(fp);
         }
         if (b.getSceneNode() != null) {
             b.getSceneNode().removeFromParent();
@@ -117,8 +123,7 @@ public class BuildingRenderer {
               + Math.sin(flickerTime * 13.4f + id * 0.6f) * 0.35f);
             e.getValue().setRadius(Math.max(0f, base + flicker));
 
-            // Flicker the warm glow halo alpha (Unshaded geometry ignores PointLight,
-            // so we fake the light with a semi-transparent sphere instead).
+            // Flicker the warm glow halo alpha
             Material glowMat  = fireGlowMats.get(fp);
             Float    glowBase = fireGlowBase.get(fp);
             if (glowMat != null && glowBase != null && glowBase > 0f) {
@@ -127,6 +132,24 @@ public class BuildingRenderer {
                   + Math.sin(flickerTime * 11.7f + id * 0.8f) * 0.006f);
                 float alpha = Math.max(0f, glowBase + alphaFlicker);
                 glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, alpha));
+            }
+
+            // Flicker the visible solid flame box (same technique as house torch flames)
+            Geometry flameBox    = fireFlameBoxes.get(fp);
+            Material flameBoxMat = fireFlameBoxMats.get(fp);
+            if (flameBox != null && flameBoxMat != null
+                    && flameBox.getCullHint() != Spatial.CullHint.Always) {
+                // Colour flicker: warm yellow ↔ deep orange, luma kept ≤ 0.65 (safe for LightRays)
+                float gFlicker = (float)(
+                    Math.sin(flickerTime * 9.2f + id * 0.9f) * 0.08f
+                  + Math.sin(flickerTime * 15.6f + id * 1.4f) * 0.04f);
+                float g = Math.max(0.30f, Math.min(0.65f, 0.52f + gFlicker));
+                flameBoxMat.setColor("Color", new ColorRGBA(1.0f, g, 0.04f, 1f));
+                // Height flicker: ±0.04 world units
+                float yFlicker = (float)(
+                    Math.sin(flickerTime * 11.1f + id * 0.7f) * 0.03f
+                  + Math.sin(flickerTime * 7.8f  + id * 1.2f) * 0.015f);
+                flameBox.setLocalTranslation(0f, 0.26f + yFlicker, 0f);
             }
         }
     }
@@ -532,6 +555,19 @@ public class BuildingRenderer {
         ember.setMaterial(emberMat);
         node.attachChild(ember);
 
+        // Visible solid flame body — same technique as house torch flames.
+        // Bright orange box (luma ≤ 0.65, safe for LightRays threshold).
+        // Hidden when unlit; flickered in updateFireLights() when active.
+        Material flameBoxMat = new Material(assetManager, "Common/MatDefs/Misc/Unshaded.j3md");
+        flameBoxMat.setColor("Color", new ColorRGBA(1.0f, 0.52f, 0.04f, 1f));
+        Geometry flameBox = new Geometry("fireFlame", new com.jme3.scene.shape.Box(0.10f, 0.12f, 0.10f));
+        flameBox.setMaterial(flameBoxMat);
+        flameBox.setLocalTranslation(0f, 0.26f, 0f);
+        flameBox.setCullHint(Spatial.CullHint.Always); // hidden until lit
+        node.attachChild(flameBox);
+        fireFlameBoxes.put(fp, flameBox);
+        fireFlameBoxMats.put(fp, flameBoxMat);
+
         // Food indicator cube (hidden until food is cooking/ready)
         Geometry foodCube = box(0.07f, 0.07f, 0.07f,
                 new ColorRGBA(0.85f, 0.65f, 0.20f, 1f), "food");
@@ -641,6 +677,7 @@ public class BuildingRenderer {
                     fireBaseRadius.put(fp, 0f);
                     fireGlowBase.put(fp, 0f);
                     glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0f));
+                    flameBox.setCullHint(Spatial.CullHint.Always);
                     foodCube.setCullHint(Spatial.CullHint.Always);
                 }
                 case LIGHTING -> {
@@ -651,36 +688,44 @@ public class BuildingRenderer {
                     fireBaseRadius.put(fp, 3.5f);
                     fireGlowBase.put(fp, 0.04f);
                     glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0.04f));
+                    flameBox.setCullHint(Spatial.CullHint.Dynamic);
+                    flameBoxMat.setColor("Color", new ColorRGBA(1.0f, 0.40f, 0.04f, 1f));
                     foodCube.setCullHint(Spatial.CullHint.Always);
                 }
                 case LIT -> {
                     flames.setParticlesPerSec(16);
                     smoke.setParticlesPerSec(4);
-                    emberMat.setColor("Color", new ColorRGBA(1.0f, 0.50f, 0.06f, 1f));
+                    emberMat.setColor("Color", new ColorRGBA(0.85f, 0.38f, 0.04f, 1f));
                     fireLight.setRadius(6.5f);
                     fireBaseRadius.put(fp, 6.5f);
                     fireGlowBase.put(fp, 0.055f);
                     glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0.055f));
+                    flameBox.setCullHint(Spatial.CullHint.Dynamic);
+                    flameBoxMat.setColor("Color", new ColorRGBA(1.0f, 0.52f, 0.04f, 1f));
                     foodCube.setCullHint(Spatial.CullHint.Always);
                 }
                 case COOKING -> {
                     flames.setParticlesPerSec(22);
                     smoke.setParticlesPerSec(6);
-                    emberMat.setColor("Color", new ColorRGBA(1.0f, 0.65f, 0.10f, 1f));
+                    emberMat.setColor("Color", new ColorRGBA(0.85f, 0.45f, 0.05f, 1f));
                     fireLight.setRadius(7.5f);
                     fireBaseRadius.put(fp, 7.5f);
                     fireGlowBase.put(fp, 0.07f);
                     glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0.07f));
+                    flameBox.setCullHint(Spatial.CullHint.Dynamic);
+                    flameBoxMat.setColor("Color", new ColorRGBA(1.0f, 0.58f, 0.04f, 1f));
                     foodCube.setCullHint(Spatial.CullHint.Dynamic);
                 }
                 case FOOD_READY -> {
                     flames.setParticlesPerSec(26);
                     smoke.setParticlesPerSec(7);
-                    emberMat.setColor("Color", new ColorRGBA(1.0f, 0.80f, 0.20f, 1f));
+                    emberMat.setColor("Color", new ColorRGBA(0.85f, 0.52f, 0.06f, 1f));
                     fireLight.setRadius(8.5f);
                     fireBaseRadius.put(fp, 8.5f);
                     fireGlowBase.put(fp, 0.08f);
                     glowMat.setColor("Color", new ColorRGBA(1.0f, 0.55f, 0.15f, 0.08f));
+                    flameBox.setCullHint(Spatial.CullHint.Dynamic);
+                    flameBoxMat.setColor("Color", new ColorRGBA(1.0f, 0.65f, 0.04f, 1f));
                     foodCube.setCullHint(Spatial.CullHint.Dynamic);
                 }
             }

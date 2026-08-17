@@ -77,7 +77,13 @@ public class TerrainRenderer {
      */
     public float getHeightAt(float worldX, float worldZ) {
         if (terrain == null) return 0f;
-        return terrain.getHeight(new com.jme3.math.Vector2f(worldX, worldZ));
+        // Clamp to terrain bounds — TerrainQuad returns NaN for out-of-range coords,
+        // which propagates to geometry world bounds and crashes the shadow queue sort.
+        float limit = (terrain.getTerrainSize() - 1) / 2f;
+        worldX = Math.max(-limit, Math.min(limit, worldX));
+        worldZ = Math.max(-limit, Math.min(limit, worldZ));
+        float h = terrain.getHeight(new com.jme3.math.Vector2f(worldX, worldZ));
+        return Float.isNaN(h) ? 0f : h;
     }
 
     public TerrainQuad getTerrain() { return terrain; }
