@@ -1,1 +1,36 @@
+# Build output
 target/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# IntelliJ IDEA
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Eclipse
+.classpath
+.project
+.settings/
+bin/
+
+# NetBeans
+nbproject/private/
+nbbuild/
+nbdist/
+
+# VS Code
+.vscode/
+
+# Logs and local scratch
+*.log
+hs_err_pid*.log
+replay_pid*.log
+
+# Local Claude Code settings (machine-specific permissions)
+.claude/settings.local.json

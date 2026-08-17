@@ -23,6 +23,33 @@
         </repository>
     </repositories>
 
+    <!--
+        LWJGL3/GLFW must own the first thread on macOS, so the JVM needs -XstartOnFirstThread.
+        That flag is rejected by JVMs on other platforms, so it is applied per-OS here.
+        Non-macOS gets a harmless no-op property instead, because exec-maven-plugin cannot
+        take an empty <argument/>.
+    -->
+    <profiles>
+        <profile>
+            <id>macos</id>
+            <activation>
+                <os><family>mac</family></os>
+            </activation>
+            <properties>
+                <godlike.jvmArg>-XstartOnFirstThread</godlike.jvmArg>
+            </properties>
+        </profile>
+        <profile>
+            <id>non-macos</id>
+            <activation>
+                <os><family>!mac</family></os>
+            </activation>
+            <properties>
+                <godlike.jvmArg>-Dgodlike.platform=desktop</godlike.jvmArg>
+            </properties>
+        </profile>
+    </profiles>
+
     <dependencies>
         <!-- jMonkeyEngine core -->
         <dependency>
@@ -73,6 +100,30 @@
                             <mainClass>com.godlike.Main</mainClass>
                         </manifest>
                     </archive>
+                </configuration>
+            </plugin>
+            <!--
+                Lets the game be started with a single command:  mvn compile exec:exec
+
+                exec:exec (not exec:java) forks a real JVM, which matters on macOS: the
+                -XstartOnFirstThread flag can only be set at JVM launch. The flag itself comes
+                from the OS-activated profiles below, since it is rejected on other platforms.
+                -Dgodlike.firstThread=true tells Main it is already on the right thread, so it
+                does not try to relaunch itself a second time.
+            -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.1.0</version>
+                <configuration>
+                    <executable>${java.home}/bin/java</executable>
+                    <arguments>
+                        <argument>${godlike.jvmArg}</argument>
+                        <argument>-Dgodlike.firstThread=true</argument>
+                        <argument>-classpath</argument>
+                        <classpath/>
+                        <argument>com.godlike.Main</argument>
+                    </arguments>
                 </configuration>
             </plugin>
             <plugin>

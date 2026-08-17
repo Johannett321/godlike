@@ -445,8 +445,10 @@ public class Main extends SimpleApplication {
             else if (currentTool == ToolMode.TERRAIN_LOWER) soundManager.onTerrainLower();
         }
 
-        // Update villager AI
-        for (Map.Entry<Villager, VillagerAI> e : aiMap.entrySet()) {
+        // Update villager AI.
+        // Iterate a snapshot: a starving villager fires onStarved → killVillager(),
+        // which removes it from aiMap mid-loop and would otherwise throw CME.
+        for (Map.Entry<Villager, VillagerAI> e : new ArrayList<>(aiMap.entrySet())) {
             e.getValue().update(e.getKey(), tpf);
         }
 

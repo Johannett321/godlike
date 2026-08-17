@@ -11,11 +11,17 @@ mvn compile
 # Run (fat jar — includes all jME deps)
 mvn package -q && java -jar target/godlike-1.0-SNAPSHOT.jar
 
+# Run in one command (preferred; forks a JVM with the right flags per-OS)
+mvn compile exec:exec
+
 # Run directly from IDE or CLI (macOS requires -XstartOnFirstThread)
 # Main.java handles this automatically via subprocess relaunch — just run Main.main()
 ```
 
 There are no tests. No linter is configured.
+
+> **Note:** the public, contributor-facing version of this material lives in
+> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Keep both in sync when changing subsystems.
 
 ## Architecture
 
@@ -69,7 +75,7 @@ Input gates on ToolMode enum (Main.currentTool):           │
 
 **Hotkeys**: R=Raise, L=Lower, X=Demolish, B=Build menu toggle, ESC=cancel/pause.
 
-**`ToolMode` enum**: `NONE, TERRAIN_RAISE, TERRAIN_LOWER, BUILD_HOUSE, BUILD_FARM, BUILD_STONECUTTER, BUILD_CARPENTER, BUILD_HUNTER_HUT, BUILD_PADDOCK, DEMOLISH`
+**`ToolMode` enum**: `NONE, TERRAIN_RAISE, TERRAIN_LOWER, BUILD_HOUSE, BUILD_FARM, BUILD_STONECUTTER, BUILD_CARPENTER, BUILD_HUNTER_HUT, BUILD_PADDOCK, BUILD_FIREPLACE, BUILD_FISHER_HUT, DEMOLISH`
 
 ### Build menu
 
@@ -87,10 +93,12 @@ Buildings cost **score + wood + stone**. All three are checked and deducted at p
 | Carpenter Workshop | 400 | 15 | 5 | 1 | CARPENTER | Worker gathers wood from forests |
 | Hunter's Hut | 5000 | 12 | 8 | 1 | HUNTER | Hunter hunts animals → +3 food per kill |
 | Paddock | 20000 | 25 | 12 | 1 | ANIMAL_FARMER | Farm animals produce food passively every 60s |
+| Fireplace | 150 | 4 | 4 | 0 (no job) | — | Villagers cook + eat here; claimed by one villager at a time |
+| Fisher's Hut | 600 | 10 | 6 | 1 | FISHER | Fisher fishes from the shore → +2 food |
 
-**`Job` enum**: `NONE, FARMER, STONECUTTER, WOODCUTTER, CARPENTER, HUNTER, ANIMAL_FARMER`
+**`Job` enum**: `NONE, FARMER, STONECUTTER, WOODCUTTER, CARPENTER, HUNTER, ANIMAL_FARMER, FISHER`
 
-**`BuildingType` enum**: `HOUSE, FARM, STONECUTTER_HUT, CARPENTER_WORKSHOP, HUNTER_HUT, PADDOCK` — order matters for save/load (ordinals used). Append only.
+**`BuildingType` enum**: `HOUSE, FARM, STONECUTTER_HUT, CARPENTER_WORKSHOP, HUNTER_HUT, PADDOCK, FIREPLACE, FISHER_HUT` — order matters for save/load (ordinals used). Append only.
 
 ### Construction & demolish
 
@@ -102,7 +110,7 @@ Buildings are placed as **construction sites** (not immediately complete). A nea
 
 State machine driven per-villager. Each villager gets its own `VillagerAI` instance (not shared).
 
-**`VillagerState` enum**: `IDLE, WALKING, WORKING, SLEEPING, SOCIALIZING, GATHERING, BUILDING, AIMING, DRAGGING, CHASING, BELLY_FLOP, CARRYING`
+**`VillagerState` enum**: `IDLE, WALKING, WORKING, SLEEPING, SOCIALIZING, GATHERING, BUILDING, AIMING, DRAGGING, CHASING, BELLY_FLOP, CARRYING, MINING, EATING, FISHING`
 
 **Carpenter loop**: IDLE → find nearest FOREST tile (within 50 tiles) → WALKING → GATHERING (8s chopping, axe-chop animation) → WALKING back to workshop (`returningToWorkshop=true`) → deposit 1 wood → IDLE. `onWoodDeposited` callback fires on deposit (plays wood-deposit sound).
 
@@ -254,7 +262,8 @@ All audio synthesised procedurally at runtime using `javax.sound.sampled` — no
 
 ### Starting resources
 
-Game starts with: **100,000 score**, **50 wood**, **25 stone**, **100 food**.
+Game starts with: **1,500 score**, **50 wood**, **25 stone**, **100 food**.
+(`ResourceSystem(50, 25, 100)` and `scoreSystem.setScore(1_500)` in `Main.simpleInitApp()`.)
 
 ### Shaders
 
